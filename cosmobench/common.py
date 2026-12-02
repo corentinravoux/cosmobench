@@ -5,17 +5,19 @@ import json
 import os
 from pathlib import Path
 
-HARNESS_VERSION = "5"
-BENCH = Path(__file__).resolve().parent  # the package: pin files, l4_gate.py
+HARNESS_VERSION = "5"   # the benchmark: v5 (2026-11-21). Earlier versions live in the git history only.
+BENCH = Path(__file__).resolve().parent  # the package: l4_gate.py
 # Data, results and the work directory live outside the package, never in git.
 # COSMOBENCH_HOME sets their root; the default is the checkout root (editable install).
 ROOT = Path(os.environ.get("COSMOBENCH_HOME") or BENCH.parent).expanduser().resolve()
 DATA = ROOT / "data"
-RUN = os.environ.get("BENCH_RUN", "")   # "pilot": results/v5/pilot/, kept apart from the full run
-CLAIM_SET = os.environ.get("BENCH_SET", "v5")  # claim-check data dir under data/; "v5k0fresh": 1.1.1 re-test K0 set
-RESULTS = ROOT / "results" / f"v{HARNESS_VERSION}" / RUN if RUN else ROOT / "results" / f"v{HARNESS_VERSION}"
+CLAIMCHECK = DATA / "claimcheck"   # the claim-check item set and its build files
+# A run is one set of answers: results/<run>/, with its own plugin pin (pin.json). The default run,
+# "reference", is the v5 run of 2026-11-22; name every other run (BENCH_RUN=opus-1.3, haiku-1.3, ...).
+RUN = os.environ.get("BENCH_RUN") or "reference"
+RESULTS = ROOT / "results" / RUN
+PIN = RESULTS / "pin.json"
 WORKDIR = ROOT / "workdir"
-CONFIG = BENCH / os.environ.get("BENCH_CONFIG", "config.json")  # pin file; config_v111.json: 1.1.1 re-test
 # the skill repository under test; COSMOSKILL_REPO or --repo override
 DEFAULT_REPO = Path(os.environ.get("COSMOSKILL_REPO") or Path.home() / "Software" / "cosmoskill").expanduser()
 CLAUDE_MODEL = "claude-opus-5-5"

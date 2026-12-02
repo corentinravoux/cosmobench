@@ -1,4 +1,4 @@
-"""Isolation check on the real CLI (alt account), arms and sandbox. Writes results/v<harness>/isolation.md.
+"""Isolation check on the real CLI (alt account), arms and sandbox. Writes results/<run>/isolation.md.
 
     python -m cosmobench.check_isolation [REPO]
 
@@ -181,7 +181,7 @@ def main(repo: Path = DEFAULT_REPO) -> int:
     md = [f"# Isolation check (harness v{HARNESS_VERSION})", "", f"cosmoskill commit: `{commit}`  ", f"claude: `{claude}`  ", f"answer model: `{ARMS['D0'].model}`" + (f" (local, {env['ANTHROPIC_BASE_URL']})" if is_local(env) else ""), "",
           f"{passed}/{len(checks)} checks pass.", "", "| check | result | detail |", "|---|---|---|"]
     md += [f"| {n} | {'PASS' if ok else 'FAIL'} | {d.replace('|', '/')[:200]} |" for n, ok, d in checks]
-    md += ["", f"Raw streams: `results/v{HARNESS_VERSION}/isolation/*.jsonl`."]
+    md += ["", f"Raw streams: `results/{RESULTS.name}/isolation/*.jsonl`."]
     (RESULTS / "isolation.md").write_text("\n".join(md) + "\n")
     write_jsonl(out_dir / "checks.jsonl", [{"check": n, "ok": ok, "detail": d} for n, ok, d in checks])
     print(f"{passed}/{len(checks)} pass")

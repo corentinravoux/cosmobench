@@ -53,11 +53,10 @@ DRAFTER = Arm("draft", skills=False, effort="low", model=CLAUDE_MODEL)
 VERIFIER = Arm("verify", skills=False, model=JUDGE2_MODEL, effort="medium")  # v5 build: checks both versions, other model
 BLIND = Arm("blind", skills=False, model=JUDGE2_MODEL, effort="low")         # v5 build: picks the original without the paper
 
-# v5 (plan 2026-11-21): D1 dropped (tests the instruction, not the package); TPBench dropped.
+# v5 (plan 2026-11-21): D1 is kept for the isolation check only (it tests the instruction, not the package).
 ARMS_BY_BENCH = {
     "claimcheck": ["D0", "D1A", "D0F", "D1F"],
     "cosmopaperqa": ["D0", "D1A"],
-    "tpbench": ["D0", "D1A"],
 }
 # Arms restricted to some strata (v5: the F arms run where L4 is the only way to the paper).
 ARM_STRATA = {"D0F": {"A", "B"}, "D1F": {"A", "B"}}

@@ -23,13 +23,13 @@ PY=${PY:-python3}
 LLM_HOST=${LLM_HOST:-$HOME/.local/bin/llm-host}
 PROBE=${PROBE:-$HOME/.claude/skills/local-llm/scripts/llm_probe.py}
 RECIPE=${RECIPE:-cosmobench-qwen36-128k}
-REPO=${REPO:-$HOME/Software/cosmoskill-v5pin}   # detached worktree at the v5 pin
+REPO=${REPO:-$HOME/Software/cosmoskill}        # the cosmoskill checkout pinned for this run
 PORT=${PORT:-9931}
 export BENCH_LOCAL_URL=http://127.0.0.1:$PORT
 export BENCH_MODEL=$RECIPE
 export BENCH_RUN=${BENCH_RUN:-local-qwen36}
 export CLAUDE_BIN=${CLAUDE_BIN:-$HOME/.npm-global/bin/claude}
-RES=$BASE/results/v5/$BENCH_RUN
+RES=$BASE/results/$BENCH_RUN
 DATA=$BASE/data
 MIN_FREE_VRAM_MIB=10900                          # recipe measured 11.1 GB used incl. ~0.4 GB desktop (2026-11-11)
 WARN_FREE_VRAM_MIB=11400
@@ -42,11 +42,12 @@ mkdir -p "$RES"
 preflight() {
   local ok=1
   "$PY" -c 'import cosmobench, pyarrow, scipy' 2>/dev/null && log "ok   $PY imports cosmobench" || { log "FAIL $PY cannot import cosmobench: set PY to its Python"; ok=0; }
-  for f in "$DATA/v5/claimcheck.jsonl" "$DATA/v5/cpqa_subset.json" "$DATA/cosmopaperqa.jsonl"; do
-    [[ -s $f ]] && log "ok   $f" || { log "MISSING $f (copy data/v5/ from the machine that built it)"; ok=0; }
+  for f in "$DATA/claimcheck/claimcheck.jsonl" "$DATA/cpqa_subset.json" "$DATA/cosmopaperqa.jsonl"; do
+    [[ -s $f ]] && log "ok   $f" || { log "MISSING $f (copy data/claimcheck/ and data/cpqa_subset.json from the machine that built them)"; ok=0; }
   done
   local pin head
-  pin=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["cosmoskill_commit"])' "cosmobench/${BENCH_CONFIG:-config.json}")
+  [[ -s $RES/pin.json ]] || { log "FAIL no pin for run $BENCH_RUN: BENCH_RUN=$BENCH_RUN $PY -m cosmobench.run --pin --repo $REPO"; return 1; }
+  pin=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["cosmoskill_commit"])' "$RES/pin.json")
   head=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo none)
   [[ $head == "$pin" ]] && log "ok   $REPO at pin ${pin:0:10}" || { log "FAIL $REPO HEAD ${head:0:10} != pin ${pin:0:10}"; ok=0; }
   [[ -z $(git -C "$REPO" status --porcelain 2>/dev/null) ]] && log "ok   pinned worktree clean" || { log "FAIL $REPO has local changes"; ok=0; }
@@ -63,7 +64,7 @@ preflight() {
     else log "ok   VRAM free ${free} MiB"; fi
   fi
   log "info RAM available $(free -g | awk '/^Mem/{print $7}') GiB (model ~18 GB: experts beyond the GPU are mmapped; close large apps)"
-  env -u BENCH_LOCAL_URL -u BENCH_MODEL -u BENCH_RUN -u BENCH_SET "$PY" -m pytest -q test >/dev/null 2>&1 && log "ok   unit tests" || { log "FAIL unit tests"; ok=0; }
+  env -u BENCH_LOCAL_URL -u BENCH_MODEL -u BENCH_RUN "$PY" -m pytest -q test >/dev/null 2>&1 && log "ok   unit tests" || { log "FAIL unit tests"; ok=0; }
   (( ok )) || die "preflight failed"
 }
 
@@ -103,14 +104,15 @@ run_arm() {  # bench arm [extra run.py args]
 pilot() {
   local main=$BENCH_RUN
   export BENCH_RUN=$main-pilot
-  RES=$BASE/results/v5/$BENCH_RUN; mkdir -p "$RES"
+  local pin=$BASE/results/$main/pin.json
+  RES=$BASE/results/$BENCH_RUN; mkdir -p "$RES"; cp "$pin" "$RES/pin.json"
   for arm in D0 D1A D0F D1F; do run_arm claimcheck "$arm" --per-stratum 1; done
   run_arm cosmopaperqa D0 --limit 2; run_arm cosmopaperqa D1A --limit 2
   "$PY" -m cosmobench.grade_claims | tee -a "$RES/run.log"
   if ! "$PY" -m cosmobench.local pilot-gate "$RES" 2>&1 | tee -a "$RES/run.log"; then
     die "pilot gate failed: read $RES/claimcheck/answers.jsonl before the full run"
   fi
-  export BENCH_RUN=$main; RES=$BASE/results/v5/$BENCH_RUN
+  export BENCH_RUN=$main; RES=$BASE/results/$BENCH_RUN
 }
 
 full() {
@@ -121,7 +123,7 @@ full() {
 
 grade() {
   "$PY" -m cosmobench.grade_claims | tee -a "$RES/run.log"
-  "$PY" -m cosmobench.analyse_v5 > /dev/null && log "analysis: $RES/analysis.md (CosmoPaperQA needs the Claude judges first)"
+  "$PY" -m cosmobench.analyse > /dev/null && log "analysis: $RES/analysis.md (CosmoPaperQA needs the Claude judges first)"
 }
 
 case ${1:-} in

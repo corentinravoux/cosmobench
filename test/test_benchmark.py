@@ -1,6 +1,6 @@
 """Unit tests for the v5 claim check: generator, assembly, grader and analysis.
 
-    pytest test/test_v5.py
+    pytest test/test_benchmark.py
 """
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from collections import Counter
 from pathlib import Path
 from unittest import mock
 
-from cosmobench import analyse_v5 as av
-from cosmobench import build_v5 as bv
+from cosmobench import analyse as av
+from cosmobench import build as bv
 from cosmobench import grade_claims as gc
 from cosmobench.arms import ARMS_BY_BENCH, arm_applies
 from cosmobench.prompts import answer_prompt
@@ -288,7 +288,7 @@ class TestAssemble(unittest.TestCase):
                     w.writeheader()
                     for k, ok in enumerate(oks, 1):
                         w.writerow({"ok": ok, "uid": f"u{k}", "type": "number" if k % 2 else "dataset"})
-            with mock.patch.object(bv, "V5", d), mock.patch.object(bv, "RESULTS", d):
+            with mock.patch.object(bv, "V5", d):
                 sheet(["y", "", "y", "y"])
                 self.assertEqual(bv.accept(), 1)                  # unfilled rows
                 sheet(["n", "n", "n", "y"])
@@ -445,7 +445,7 @@ class TestAnalyseV5Stats(unittest.TestCase):
 
 
 def test_plain_asymmetric_errors():
-    from cosmobench.build_v5 import plain
+    from cosmobench.build import plain
     assert plain("H0 = 68.02^{+0.49}_{-0.60} km/s") == "H0 = 68.02 +0.49/−0.60 km/s"
     assert plain("x = 1.2_{-0.3}^{+0.4}") == "x = 1.2 +0.4/−0.3"
     assert plain("10^{-3} eV") == "10^-3 eV"

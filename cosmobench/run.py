@@ -1,14 +1,18 @@
 """Run answer calls: one headless call per (item, arm, rep), resumable.
 
-    python -m cosmobench.run --pin [--repo PATH]          record the cosmoskill commit to test
-    python -m cosmobench.run --bench cosmopaperqa [--arms L0,D1] [--reps N] [--limit N]
-                        [--items id,id] [--per-stratum N] [--dry-run]
+    BENCH_RUN=<run> python -m cosmobench.run --pin [--repo PATH]   pin the cosmoskill commit of this run
+    BENCH_RUN=<run> python -m cosmobench.run --bench claimcheck [--arms D0,D1A] [--model ID] [--reps N]
+                        [--limit N] [--items id,id] [--per-stratum N] [--dry-run]
 
+A run is one set of answers in results/<run>/ (default run: `reference`, the v5 run of
+2026-11-22), with its own pin file results/<run>/pin.json. --model answers with another model
+than the default (claude-opus-5-5), e.g. claude-haiku-5-5; it is recorded in every answer.
 Every call runs in the hermetic sandbox of cosmobench.sandbox (bwrap; $HOME hidden).
 """
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime as dt
 import json
 import os
@@ -26,9 +30,9 @@ from .arms import (
     find_claude_bin,
 )
 from .common import (
-    CONFIG,
     DEFAULT_REPO,
     HARNESS_VERSION,
+    PIN,
     RESULTS,
     WORKDIR,
     append_jsonl,
@@ -187,25 +191,31 @@ def repo_commit(repo: Path) -> str:
                           text=True, check=True).stdout.strip()
 
 
-def pinned_commit(config: Path = CONFIG) -> str | None:
+def pinned_commit(config: Path = PIN) -> str | None:
     if not Path(config).exists():
         return None
     return json.loads(Path(config).read_text()).get("cosmoskill_commit")
 
 
-def check_pin(repo: Path, config: Path = CONFIG) -> str:
+def check_pin(repo: Path, config: Path = PIN) -> str:
+    """The pinned commit, if the checkout is at it with no uncommitted change to tracked files
+    (an uncommitted edit would run under the pinned commit's name)."""
     pin = pinned_commit(config)
     head = repo_commit(repo)
     if pin is None:
-        raise SystemExit("no pinned commit: run `python -m cosmobench.run --pin` first")
+        raise SystemExit(f"no pinned commit in {config}: run `python -m cosmobench.run --pin` first")
     if pin != head:
         raise SystemExit(f"cosmoskill HEAD {head[:10]} differs from pinned {pin[:10]}; refusing")
+    dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"],
+                           capture_output=True, text=True).stdout.strip()
+    if dirty:
+        raise SystemExit(f"cosmoskill has uncommitted changes; commit or stash them first:\n{dirty}")
     return head
 
 
 def run_loop(items: list[dict], arms: list[str], reps: int, executor: Executor, out_path: Path, *,
              claude_bin: str = "claude", repo: Path = DEFAULT_REPO, commit: str = "", timeout: float = 1800, workdir: Path = WORKDIR,
-             base_env: dict | None = None, log=print) -> int:
+             base_env: dict | None = None, log=print, model: str | None = None) -> int:
     done = done_keys(out_path)
     env = build_env(dict(os.environ) if base_env is None else base_env, workdir)
     consecutive = 0
@@ -213,7 +223,7 @@ def run_loop(items: list[dict], arms: list[str], reps: int, executor: Executor, 
         for arm_name in arms:
             if not arm_applies(arm_name, item):
                 continue
-            arm = ARMS[arm_name]
+            arm = ARMS[arm_name] if not model else dataclasses.replace(ARMS[arm_name], model=model)
             for rep in range(reps):
                 key = (item["id"], arm_name, rep)
                 if key in done:
@@ -275,6 +285,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bench", choices=sorted(ARMS_BY_BENCH))
     ap.add_argument("--arms")
+    ap.add_argument("--model", help="answer model instead of the default, e.g. claude-haiku-5-5")
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--limit", type=int)
     ap.add_argument("--items")
@@ -287,9 +298,10 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.pin:
         commit = repo_commit(a.repo)
-        CONFIG.write_text(json.dumps({"cosmoskill_commit": commit, "repo": _home_relative(a.repo),
-                                      "pinned_at": dt.date.today().isoformat()}, indent=1) + "\n")
-        print(f"pinned {commit}")
+        PIN.parent.mkdir(parents=True, exist_ok=True)
+        PIN.write_text(json.dumps({"cosmoskill_commit": commit, "repo": _home_relative(a.repo),
+                                   "pinned_at": dt.date.today().isoformat()}, indent=1) + "\n")
+        print(f"pinned {commit} for run {PIN.parent.name}")
         return 0
     if not a.bench:
         ap.error("--bench is required")
@@ -303,13 +315,14 @@ def main(argv=None) -> int:
     claude_bin = find_claude_bin()
     if a.dry_run:
         for arm in arms:
-            print(arm, " ".join(build_command(ARMS[arm], claude_bin=claude_bin, repo=a.repo)))
+            spec = ARMS[arm] if not a.model else dataclasses.replace(ARMS[arm], model=a.model)
+            print(arm, " ".join(build_command(spec, claude_bin=claude_bin, repo=a.repo)))
         n = sum(arm_applies(arm, it) for it in items for arm in arms) * a.reps
         print(f"{len(items)} items, {n} calls ({', '.join(arms)}, {a.reps} rep)")
         return 0
     WORKDIR.mkdir(parents=True, exist_ok=True)
     return run_loop(items, arms, a.reps, make_executor(a.repo), RESULTS / a.bench / "answers.jsonl",
-                    claude_bin=claude_bin, repo=a.repo, commit=commit)
+                    claude_bin=claude_bin, repo=a.repo, commit=commit, model=a.model)
 
 
 if __name__ == "__main__":

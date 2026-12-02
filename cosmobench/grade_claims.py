@@ -1,6 +1,6 @@
 """Grade claim-check answers mechanically: each claim's verdict against the known truth.
 
-    python -m cosmobench.grade_claims [--built]   results/v5/claimcheck/answers.jsonl -> grades.jsonl
+    [BENCH_RUN=<run>] python -m cosmobench.grade_claims [--built]   results/<run>/claimcheck/answers.jsonl -> grades.jsonl
 
 Per claim, the verdict is `correct`, `wrong`, `cannot` (cannot verify) or `missing` (no
 parsable line). Outcomes and net-score points (plan v5, "Scoring"):

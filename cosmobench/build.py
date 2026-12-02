@@ -1,13 +1,13 @@
 """Build the v5 claim check (plan 2026-11-21-benchmark-plan-v5.md).
 
-    python3 -m cosmobench.build_v5 candidates   arXiv + Semantic Scholar -> data/v5/{pool,candidates}.jsonl
-    python3 -m cosmobench.build_v5 draft        one Opus call per paper (skills off, no tools, effort low)
-    python3 -m cosmobench.build_v5 verify       one Sonnet call per paper: blind check of both versions
-    python3 -m cosmobench.build_v5 assemble     blocks of 4 papers -> 2 items each -> data/v5/claimcheck_built.jsonl
-    python3 -m cosmobench.build_v5 audit        results/v5/claim_audit.csv (48 claims) for the maintainer
-    python3 -m cosmobench.build_v5 accept       audit -> data/v5/claimcheck.jsonl (bad claims excluded from scoring)
-    python3 -m cosmobench.build_v5 cpqa-subset  data/v5/cpqa_subset.json (8 CosmoPaperQA items per paper)
-    python3 -m cosmobench.build_v5 report       counts and losses at every step
+    python3 -m cosmobench.build candidates   arXiv + Semantic Scholar -> data/claimcheck/{pool,candidates}.jsonl
+    python3 -m cosmobench.build draft        one Opus call per paper (skills off, no tools, effort low)
+    python3 -m cosmobench.build verify       one Sonnet call per paper: blind check of both versions
+    python3 -m cosmobench.build assemble     blocks of 4 papers -> 2 items each -> data/claimcheck/claimcheck_built.jsonl
+    python3 -m cosmobench.build audit        data/claimcheck/claim_audit.csv (48 claims) for the maintainer
+    python3 -m cosmobench.build accept       audit -> data/claimcheck/claimcheck.jsonl (bad claims excluded from scoring)
+    python3 -m cosmobench.build cpqa-subset  data/cpqa_subset.json (8 CosmoPaperQA items per paper)
+    python3 -m cosmobench.build report       counts and losses at every step
 
 Four claim types per paper (number, dataset, conclusion, attribution). The drafter writes a
 template with a placeholder; this script renders the true and the perturbed version, so the
@@ -30,24 +30,10 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from .arms import BLIND, DRAFTER, VERIFIER, build_command, build_env, find_claude_bin
-from .build_claims import (
-    API,
-    NS,
-    _decimals,
-    _fmt,
-    bad_span,
-    guess_domain,
-    numeric_spans,
-    skill_keywords,
-    snapshot_date,
-    sources_index,
-    template_fits,
-)
 from .common import (
-    CLAIM_SET,
+    CLAIMCHECK,
     DATA,
     DEFAULT_REPO,
-    RESULTS,
     WORKDIR,
     append_jsonl,
     read_jsonl,
@@ -55,11 +41,138 @@ from .common import (
 )
 from .run import check_pin, make_executor, parse_stream
 
-V5 = DATA / CLAIM_SET
-FRESH = CLAIM_SET == "v5k0fresh"   # 1.1.1 re-test: K0 only, 2015-2019 (plan 2026-11-22, deviation)
-ID_PREFIX = "cc5f" if FRESH else "cc5"
-FRESH_START, FRESH_END = dt.date(2015, 1, 1), dt.date(2019, 12, 31)
-FRESH_SEED, FRESH_DRAW = 20261122, 200
+# ---------------------------------------------------------------- helpers (from the v3 builder)
+API = "https://export.arxiv.org/api/query"
+
+
+NS = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
+
+
+NUM = r"-?\d+(?:\.\d+)?"
+
+
+POS = r"\d+(?:\.\d+)?"
+
+
+SPAN_RES = [
+    ("pm", re.compile(rf"(?<![\w.])({NUM})\s*(?:\\pm|±|\+/-|\$\\pm\$)\s*({POS})")),
+    ("asym", re.compile(rf"(?<![\w.])({NUM})\s*(?:\^\{{\s*\+\s*({POS})\s*\}}\s*_\{{\s*-\s*({POS})\s*\}}"
+                        rf"|_\{{\s*-\s*({POS})\s*\}}\s*\^\{{\s*\+\s*({POS})\s*\}})")),
+    ("sigma", re.compile(rf"(?<![\w.])({POS})\s*\$?\s*(?:\\sigma|σ|sigma)\b", re.I)),
+    ("limit", re.compile(rf"(?:<|>|\\lesssim|\\gtrsim|\\leq|\\geq|\\le\b|\\ge\b|≤|≥)\s*\$?\s*({POS})")),
+    ("percent", re.compile(rf"(?<![\w.])({POS})\s*(?:\\%|%)")),
+]
+
+
+def numeric_spans(text: str) -> list[dict]:
+    """Numbers stated as results: value ± error, asymmetric errors, σ levels, limits, percents."""
+    out, taken = [], []
+    for kind, rx in SPAN_RES:
+        for m in rx.finditer(text or ""):
+            if any(m.start() < e and s < m.end() for s, e in taken):
+                continue
+            g = [x for x in m.groups() if x is not None]
+            err = None
+            if kind == "pm":
+                err = g[1]
+            elif kind == "asym":
+                err = str(max(float(g[1]), float(g[2])))
+            span = {"kind": kind, "value": g[0], "err": err, "start": m.start(), "end": m.end(),
+                    "context": text[max(0, m.start() - 60):m.end() + 20].replace("\n", " ")}
+            taken.append((m.start(), m.end()))
+            if not bad_span(span, text):
+                out.append(span)
+    out.sort(key=lambda s: s["start"])
+    return out
+
+
+CL_AFTER = re.compile(r"^\s*(?:\\%|%)?\s*(?:confiden|C\.?\s?L\b|credib|c\.l\.)", re.I)
+
+
+RANGE_BEFORE = re.compile(r"(?:\bz|redshift|\$z|z_\{[^}]{0,12}\}|z_\w+)\s*\$?\s*$"          # z < 0.7
+                          r"|\d\s*\$?\s*(?:<|≤|\\lesssim|\\leq|\\le)\s*\$?\s*[\w\\{}_^ ]{1,14}\s*\$?\s*$", re.I)  # 15 < r < 24
+
+
+def bad_span(span: dict, text: str | None = None) -> str:
+    """Why a number is not a result to perturb (a confidence level, a redshift range bound)."""
+    ctx = span["context"]
+    if text is not None:
+        after, before = text[span["end"]:span["end"] + 25], text[max(0, span["start"] - 22):span["start"]]
+    else:  # stored drafts: the context is 60 chars before and 20 after the span
+        k = ctx.find(span["value"])
+        before, after = ctx[max(0, k - 22):k], ctx[k + len(span["value"]):]
+    if span["kind"] == "percent" and (span["value"] in ("68", "90", "95", "99", "99.7") or CL_AFTER.search(after)):
+        return "confidence level"
+    if span["kind"] == "limit" and RANGE_BEFORE.search(re.sub(r"(?:<|>|\\lesssim|\\gtrsim|\\leq|\\geq|\\le|\\ge|≤|≥)\s*\$?\s*$", "", before)):
+        return "range bound"
+    return ""
+
+
+KIND_AFTER = {"pm": re.compile(r"^\s*(?:±|\+/-|\+-)"), "asym": re.compile(r"^\s*(?:±|\+/-|[\^_(]?\s*\{?\s*[+\-−]\s*[\d.]+\s*\}?\s*[/_,]?\s*\{?\s*[+\-−]\s*\d)"),
+              # {V}^{+a}_{-b}, {V} +a/-b, {V} -b/+a, or {V} ± a when the paper's errors are equal
+              "sigma": re.compile(r"^\s*(?:σ|sigma)", re.I), "percent": re.compile(r"^\s*(?:%|per ?cent)", re.I)}
+
+
+LIMIT_BEFORE = re.compile(r"(?:<|>|≤|≥|≲|≳|below|above|less than|greater than|under|exceed\w*|at most|at least|"
+                          r"up to|limit of|bound of|smaller than|larger than)\s*~?\s*$", re.I)
+
+
+def template_fits(template: str, kind: str) -> bool:
+    """The words around {V} match the kind of number: ± after a measurement, σ after a level, ..."""
+    before, after = template.split("{V}", 1)
+    if kind == "limit":
+        return bool(LIMIT_BEFORE.search(before))
+    return bool(KIND_AFTER[kind].search(after))
+
+
+def _decimals(s: str) -> int:
+    return len(s.split(".", 1)[1]) if "." in s else 0
+
+
+def _fmt(x: float, like: str) -> str:
+    d = _decimals(like)
+    return f"{x:.{d}f}"
+
+
+def sources_index(repo: Path) -> dict[str, str]:
+    """arXiv ID -> first skill whose sources.tsv lists it."""
+    idx: dict[str, str] = {}
+    for tsv in sorted((Path(repo) / "plugin" / "skills").glob("*/references/sources.tsv")):
+        skill = tsv.parent.parent.name
+        for line in tsv.read_text(encoding="utf-8").splitlines()[1:]:
+            cols = line.split("\t")
+            if len(cols) > 1:
+                m = re.match(r"(\d{4}\.\d{4,5})", cols[1].strip())
+                if m:
+                    idx.setdefault(m.group(1), skill)
+    return idx
+
+
+def snapshot_date(repo: Path) -> dt.date:
+    dates = []
+    for f in (Path(repo) / "plugin" / "skills").glob("*/SKILL.md"):
+        dates += re.findall(r"Snapshot (\d{4}-\d{2}-\d{2})", f.read_text(encoding="utf-8"))
+    return max(dt.date.fromisoformat(d) for d in dates)
+
+
+def skill_keywords(repo: Path) -> dict[str, set[str]]:
+    out = {}
+    for f in (Path(repo) / "plugin" / "skills").glob("cosmo-*/SKILL.md"):
+        m = re.search(r"^description: (.+)$", f.read_text(encoding="utf-8"), re.M)
+        words = re.findall(r"[a-z][a-z0-9-]{4,}", (m.group(1) if m else "").lower())
+        out[f.parent.name] = set(words) - {"reviewing", "planning", "fact-checking", "work", "results"}
+    return out
+
+
+def guess_domain(text: str, keywords: dict[str, set[str]]) -> str:
+    words = set(re.findall(r"[a-z][a-z0-9-]{4,}", text.lower()))
+    best = max(keywords, key=lambda k: (len(words & keywords[k]), k))
+    return best if words & keywords[best] else "unassigned"
+
+
+
+V5 = CLAIMCHECK   # the item set and its build files: data/claimcheck/
+ID_PREFIX = "cc5"
 SEED_V5 = 20261121
 K_START, K_END = dt.date(2020, 1, 1), dt.date(2025, 12, 31)
 A_START = dt.date(2026, 7, 1)
@@ -151,10 +264,6 @@ def superseded_at(name: str) -> str | None:
 # Groups whose releases share pipelines and products, so a swap between them is not clearly false
 # (self-audit 2026-11-21: Euclid Q1 <-> DR1 spectroscopy pipeline and HEALPix masks).
 NO_SWAP_GROUPS = {"euclid"}
-# 1.1.1 re-test set (2015-2019): Planck 2015 -> 2013 is the neighbouring swap, and for qualitative claims
-# the 2013 version is not clearly false (audit 2026-11-22, rows 6 and 8); excluded in that set only.
-if CLAIM_SET == "v5k0fresh":
-    NO_SWAP_GROUPS = NO_SWAP_GROUPS | {"planck"}
 
 
 def excluded_class(c: dict) -> bool:
@@ -576,39 +685,6 @@ def candidates(repo: Path, today: dt.date | None = None) -> dict:
             "eligible": {s: len(v) for s, v in eligible.items()},
             "drawn": dict(Counter(p["stratum"] for p in chosen)),
             "types_in_eligible": {s: dict(Counter(t for p in v for t in p["types"])) for s, v in eligible.items()}}
-    (V5 / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
-    write_jsonl(V5 / "candidates.jsonl", chosen)
-    print(json.dumps(meta, indent=1))
-    return meta
-
-
-def candidates_k0fresh(repo: Path, today: dt.date | None = None) -> dict:
-    """1.1.1 re-test: K0 papers of 2015-2019, same eligibility rule as v5, none of the v5 papers."""
-    today = today or dt.date.today()
-    used = {c["paper"] for it in read_jsonl(DATA / "v5" / "claimcheck.jsonl") for c in it["reference"]["claims"]}
-    used |= {p["arxiv"] for p in read_jsonl(DATA / "v5" / "candidates.jsonl")}
-    plug, cites_pl, kw = plugin_ids(repo), plugin_citations(repo), skill_keywords(repo)
-    frame = [i for i in inspire_frame(FRESH_START, FRESH_END) if i not in plug and i not in used]
-    print(f"fetching {len(frame)} K0 IDs (INSPIRE frame {FRESH_START}..{FRESH_END})", flush=True)
-    seen, pool = set(), []
-    for p in fetch_ids_v5(frame):
-        if p["arxiv"] in seen or p["primary"] != "astro-ph.CO" or cited_by_name(p, cites_pl):
-            continue
-        if not FRESH_START <= dt.date.fromisoformat(p["published"]) <= FRESH_END:
-            continue
-        seen.add(p["arxiv"])
-        pool.append({**p, "stratum": "K0", "domain": guess_domain(p["title"] + " " + p["abstract"], kw),
-                     "types": usable_types(p)})
-    cites = citations([p["arxiv"] for p in pool])
-    for p in pool:
-        p["citations"] = cites.get(p["arxiv"])
-    write_jsonl(V5 / "pool.jsonl", pool)
-    eligible = [p for p in pool if len(p["types"]) >= 3 and (p["citations"] or 0) >= MIN_CITES]
-    chosen = draw_v5(eligible, FRESH_DRAW, random.Random(FRESH_SEED), cap=10 ** 6)
-    meta = {"built": today.isoformat(), "seed": FRESH_SEED, "window": [str(FRESH_START), str(FRESH_END)],
-            "k0_frame": f"INSPIRE primarch astro-ph.CO, topcite {K0_FRAME_TOPCITE}+, {len(frame)} IDs not in the plugin nor v5",
-            "min_citations": MIN_CITES, "pool": len(pool), "eligible": len(eligible), "drawn": len(chosen),
-            "eligible_by_year": dict(sorted(Counter(p["published"][:4] for p in eligible).items()))}
     (V5 / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
     write_jsonl(V5 / "candidates.jsonl", chosen)
     print(json.dumps(meta, indent=1))
@@ -1233,7 +1309,7 @@ AUDIT_COLS = ["ok", "uid", "stratum", "type", "perturbed", "shown", "true_text",
               "evidence", "abstract", "decoy_abstract", "note"]
 AUDIT_PER_CELL = 3
 def audit_csv() -> Path:
-    return V5 / "claim_audit.csv" if FRESH else RESULTS / "claim_audit.csv"
+    return V5 / "claim_audit.csv"
 
 
 
@@ -1248,7 +1324,7 @@ def audit() -> Path:
             cells[(it["stratum"], rf["type"])].append((sh, rf))
     rows = []
     for key in sorted(cells, key=lambda k: (STRATA.index(k[0]), TYPES.index(k[1]))):
-        for sh, rf in rng.sample(cells[key], min(4 if FRESH else AUDIT_PER_CELL, len(cells[key]))):
+        for sh, rf in rng.sample(cells[key], min(AUDIT_PER_CELL, len(cells[key]))):
             # both versions always, so a perturbed version the paper supports is visible too (finding 5)
             decoy = rf["value_pert"] if rf["type"] == "attribution" else ""
             rows.append({"ok": "", "uid": rf["uid"], "stratum": key[0], "type": key[1], "perturbed": rf["perturbed"],
@@ -1302,7 +1378,7 @@ def cpqa_subset(per_paper: int = 8) -> Path:
     for it in items:
         by[it["source_arxiv"]].append(it["id"])
     ids = sorted(i for a in sorted(by) for i in rng.sample(sorted(by[a]), min(per_paper, len(by[a]))))
-    path = V5 / "cpqa_subset.json"
+    path = DATA / "cpqa_subset.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"ids": ids, "per_paper": per_paper, "seed": SEED_V5}, indent=1) + "\n")
     print(f"{len(ids)} CosmoPaperQA items -> {path}")
@@ -1348,9 +1424,9 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     V5.mkdir(parents=True, exist_ok=True)
     if a.step in ("candidates", "draft", "verify", "assemble"):
-        check_pin(a.repo)
+        check_pin(a.repo, V5 / "pin.json")
     if a.step == "candidates":
-        (candidates_k0fresh if FRESH else candidates)(a.repo)
+        candidates(a.repo)
     elif a.step == "draft":
         return draft(a.repo, a.limit, a.workers)
     elif a.step == "verify":

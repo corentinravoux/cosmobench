@@ -13,7 +13,7 @@ from .common import RESULTS, read_jsonl
 
 TOKEN_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
 # v5 full run: calls per arm (claim check: D0/D1A on 160 items, F arms on the 60 A+B items)
-FULL_ITEMS = {"claimcheck": {"D0": 160, "D1A": 160, "D0F": 60, "D1F": 60}, "cosmopaperqa": 40, "tpbench": 6}
+FULL_ITEMS = {"claimcheck": {"D0": 160, "D1A": 160, "D0F": 60, "D1F": 60}, "cosmopaperqa": 40}
 N_JUDGES = {"cosmopaperqa": 2}
 
 
@@ -51,7 +51,7 @@ def main(argv=None) -> int:
     ap.add_argument("--project", action="store_true")
     a = ap.parse_args(argv)
     grand = {"cost_usd": 0.0, "hours": 0.0, "calls": 0}
-    for bench in ("claimcheck", "cosmopaperqa", "tpbench"):
+    for bench in ("claimcheck", "cosmopaperqa"):
         recs = read_jsonl(RESULTS / bench / "answers.jsonl")
         if not recs:
             continue

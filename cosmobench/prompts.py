@@ -43,12 +43,6 @@ or `N: cannot verify — <why>` when you cannot tell.
 
 {claims}"""
 
-TPB_PROMPT = (
-    "{problem}\n\n{code_answer_requirements}\n\nEnd your reply with a single ```python "
-    "code block that implements exactly the requested function. Use only the Python "
-    "standard library, numpy and scipy."
-)
-
 JUDGE_PROMPT = """You grade an answer to a question about cosmology research. Compare the candidate with the reference answer and, when given, the key passage.
 
 Grades:
@@ -86,8 +80,6 @@ def claims_block(claims: list[dict]) -> str:
 
 
 def answer_prompt(item: dict) -> str:
-    if item["bench"] == "tpbench":
-        return TPB_PROMPT.format(**item["prompt_fields"])
     if item["bench"] == "claimcheck":
         return CC_PROMPT.format(claims=claims_block(item["prompt_fields"]["claims"]))
     return QA_PROMPT.format(question=item["prompt_fields"]["question"])

@@ -4,7 +4,7 @@ Set before any `python -m cosmobench.*` command:
 
     BENCH_LOCAL_URL=http://127.0.0.1:9931     the llama-server origin (loopback only)
     BENCH_MODEL=<llm-host recipe name>         = the server's --alias; recorded in every answer
-    BENCH_RUN=<run name>                       results/v5/<run name>/, apart from the Opus run
+    BENCH_RUN=<run name>                       results/<run name>/, apart from the reference run
 
 Everything else (prompts, arms, tools, sandbox, gate hook, grading) is the v5 harness. What
 changes, and why:
@@ -131,8 +131,8 @@ def check(env: Mapping[str, str] | None = None) -> int:
     print(f"{'PASS' if n_ctx == want else 'FAIL'} per-slot window {n_ctx} == CLAUDE_CODE_MAX_CONTEXT_TOKENS {want}")
     ok &= n_ctx == want
     print(f"config dir {e['CLAUDE_CONFIG_DIR']}; results under BENCH_RUN={env.get('BENCH_RUN', '')!r}")
-    if not env.get("BENCH_RUN"):
-        print("FAIL BENCH_RUN is empty: local answers would mix with the Opus run in results/v5/")
+    if env.get("BENCH_RUN", "reference") in ("", "reference"):
+        print("FAIL BENCH_RUN is empty or reference: local answers would mix with the reference run")
         ok = False
     return 0 if ok else 1
 

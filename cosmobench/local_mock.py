@@ -1,6 +1,6 @@
 """Mock Anthropic Messages server: dry-run the local-model mode without loading a model.
 
-    python -m cosmobench.local_mock --port 9939 --log results/v5/local-mock/requests.jsonl
+    python -m cosmobench.local_mock --port 9939 --log results/local-mock/requests.jsonl
 
 It answers `/v1/messages` (streaming or not) and `/v1/messages/count_tokens` like a
 llama-server would, with a fixed script, and logs every request (model, sampling fields,

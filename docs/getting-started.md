@@ -13,11 +13,20 @@ call runs in a sandbox with `$HOME` hidden.
 
 ## A first run
 
+The claim-check item set (`data/claimcheck/claimcheck.jsonl`) is an answer key and is not
+distributed; build it with `python -m cosmobench.build` or obtain it from the maintainer.
+
 ```bash
-python -m cosmobench.data fetch                                # public datasets -> data/
-python -m cosmobench.run --pin --repo ~/Software/cosmoskill    # skill commit under test
-python -m cosmobench.check_isolation ~/Software/cosmoskill     # any FAIL stops the benchmark
-python -m cosmobench.run --bench cosmopaperqa --arms D0,D1A --limit 2 --dry-run
+python -m cosmobench.data fetch                                   # CosmoPaperQA -> data/
+export BENCH_RUN=my-run
+python -m cosmobench.run --pin --repo ~/Software/cosmoskill       # pin the plugin commit of this run
+python -m cosmobench.check_isolation ~/Software/cosmoskill        # any FAIL stops the benchmark
+python -m cosmobench.run --bench claimcheck --arms D0,D1A --dry-run
 ```
 
-Drop `--dry-run` to make the calls. Results go to `results/v5/`, outside git.
+Drop `--dry-run` to make the calls; answers go to `results/my-run/`, outside git. Then:
+
+```bash
+python -m cosmobench.grade_claims
+python -m cosmobench.compare my-run:D0 my-run:D1A
+```

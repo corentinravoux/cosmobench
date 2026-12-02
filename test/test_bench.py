@@ -11,11 +11,10 @@ from pathlib import Path
 
 import pyarrow as pa
 
-from cosmobench import analyse, arms, cost, data, judge, l4_gate, run, sandbox
-from cosmobench import build_claims as bc
+from cosmobench import analyse, arms, compare, cost, data, judge, l4_gate, run, sandbox
+from cosmobench import build as bv
 from cosmobench import grade_claims as gc
-from cosmobench import grade_tpbench as gt
-from cosmobench.prompts import SKILLS_SYSTEM_APPEND, answer_prompt, judge_prompt
+from cosmobench.prompts import SKILLS_SYSTEM_APPEND, judge_prompt
 
 REPO = Path("/repo")
 
@@ -28,14 +27,6 @@ def cpqa_table():
         "Location": ["p1", None], "key passage": ["kp", None]})
 
 
-def tpb_table():
-    return pa.table({
-        "problem_id": ["Bias of a Sampled Halo Field", "A 3-State QM Problem", "Blackbody", "Other"],
-        "domain": ["Cosmology", "QM", "Stat Mech", "HET"], "difficulty_level": ["5", "2", "1", "3"],
-        "problem": ["p"] * 4, "solution": ["s"] * 4, "answer": ["a"] * 4,
-        "code_answer_requirements": ["r"] * 4, "reference_implementation": ["x"] * 4})
-
-
 class TestData(unittest.TestCase):
     def test_cpqa_ids_strata_nulls(self):
         items = data.normalise_cosmopaperqa(cpqa_table())
@@ -43,13 +34,6 @@ class TestData(unittest.TestCase):
         self.assertEqual([i["stratum"] for i in items], ["covered", "thin"])
         self.assertEqual(items[0]["source_arxiv"], "1807.06209")
         self.assertEqual(items[1]["reference"]["key_passage"], "")
-
-    def test_tpbench_slug_domain_subset(self):
-        items = data.normalise_tpbench(tpb_table())
-        self.assertEqual(items[0]["id"], "tpb-bias-of-a-sampled-halo-field")
-        self.assertEqual(items[0]["domain"], "Cosmology")
-        self.assertEqual(data.tpbench_subset(items),
-                         ["tpb-bias-of-a-sampled-halo-field", "tpb-a-3-state-qm-problem", "tpb-blackbody"])
 
     def test_roundtrip_jsonl(self):
         items = data.normalise_cosmopaperqa(cpqa_table())
@@ -324,52 +308,32 @@ class TestRun(unittest.TestCase):
                 run.check_pin(Path(d), cfg)
             cfg.write_text(json.dumps({"cosmoskill_commit": run.repo_commit(Path(d))}))
             self.assertEqual(run.check_pin(Path(d), cfg), run.repo_commit(Path(d)))
+            tracked = Path(d) / "f.txt"
+            tracked.write_text("a")
+            subprocess.run(["git", "-C", d, "add", "f.txt"], check=True)
+            subprocess.run(["git", "-C", d, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "-m", "f"], check=True)
+            cfg.write_text(json.dumps({"cosmoskill_commit": run.repo_commit(Path(d))}))
+            tracked.write_text("b")   # an uncommitted edit would run under the pinned commit's name
+            with self.assertRaises(SystemExit):
+                run.check_pin(Path(d), cfg)
+
+    def test_model_override_recorded(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "a.jsonl"
+            items = [{"id": "i0", "bench": "cosmopaperqa", "prompt_fields": {"question": "q"}}]
+            seen = []
+            def ex(cmd, env, cwd, timeout, stdin):
+                seen.append(cmd[cmd.index("--model") + 1])
+                return [result()]
+            run.run_loop(items, ["D0"], 1, ex, out, workdir=Path(d), base_env={}, log=lambda *_: None,
+                         model="claude-haiku-5-5")
+            self.assertEqual(seen, ["claude-haiku-5-5"])
+            self.assertEqual(run.read_jsonl(out)[0]["model"], "claude-haiku-5-5")
 
     def test_select_per_stratum(self):
         items = [{"id": str(k), "stratum": "covered" if k < 5 else "thin"} for k in range(10)]
         self.assertEqual([i["id"] for i in run.select_items(items, ids=None, limit=None, per_stratum=2)],
                          ["0", "1", "5", "6"])
-
-
-REF = "def speed(v: float, w: float) -> float:\n    return v * w\n"
-
-
-class TestGrader(unittest.TestCase):
-    def g(self, cand, ref=REF, **kw):
-        return gt.grade(cand, ref, **kw)
-
-    def test_pass_and_algebraic(self):
-        self.assertEqual(self.g(REF)["verdict"], "pass")
-        self.assertEqual(self.g("def speed(v, w):\n    return w * v\n")["verdict"], "pass")
-
-    def test_wrong_and_missing(self):
-        self.assertEqual(self.g("def speed(v, w):\n    return v + w\n")["verdict"], "fail")
-        self.assertEqual(self.g(None)["reason"], "no code")
-        self.assertIn("missing", self.g("def other(v, w):\n    return v * w\n")["reason"])
-
-    def test_extract_last_block(self):
-        ans = "x\n```python\ndef speed(v, w):\n    return 0\n```\nfix:\n```python\n" + REF + "```\n"
-        self.assertEqual(self.g(gt.extract_code(ans))["verdict"], "pass")
-        self.assertIsNone(gt.extract_code("no code here"))
-
-    def test_raising_exit_hanging(self):
-        self.assertIn("error", self.g("def speed(v, w):\n    raise ValueError\n")["reason"])
-        self.assertEqual(self.g("import sys\nsys.exit(0)\n")["verdict"], "fail")
-        self.assertEqual(self.g("def speed(v, w):\n    while True: pass\n", timeout=3)["reason"], "timeout")
-
-    def test_tuple_array_noarg(self):
-        ref = "def f(a: float, b: float):\n    return (a, -b)\n"
-        self.assertEqual(self.g("def f(a, b):\n    return [a, -b]\n", ref)["verdict"], "pass")
-        self.assertEqual(self.g("def f(a, b):\n    return (a, b)\n", ref)["verdict"], "fail")
-        aref = "import numpy as np\ndef phi(q: float, t: np.ndarray) -> np.ndarray:\n    return q * t\n"
-        self.assertEqual(self.g("def phi(q, t):\n    return t * q\n", aref)["verdict"], "pass")
-        nref = "def answer() -> float:\n    return 5\n"
-        self.assertEqual(self.g("def answer():\n    return 5.0\n", nref)["verdict"], "pass")
-        self.assertEqual(self.g("def answer():\n    return 4\n", nref)["verdict"], "fail")
-
-    def test_strip_reference(self):
-        ref = "\\begin{python}\ndef f():\n    return 1\n\\end{python}\n\n\\newpage"
-        self.assertEqual(gt.strip_reference(ref), "def f():\n    return 1\n")
 
 
 class TestJudge(unittest.TestCase):
@@ -436,88 +400,27 @@ class TestClaims(unittest.TestCase):
            r"tension, with $\sum m_\nu < 0.064$ eV at 95% confidence.")
 
     def test_spans(self):
-        sp = bc.numeric_spans(self.ABS)
+        sp = bv.numeric_spans(self.ABS)
         self.assertEqual([(s["kind"], s["value"], s["err"]) for s in sp],
                          [("pm", "0.295", "0.015"), ("asym", "73.0", "1.2"), ("sigma", "3.1", None),
                           ("limit", "0.064", None)])  # "95% confidence" is not a result
-        self.assertFalse(bc.is_numeric_abstract("We present a new method."))
-        rng = bc.numeric_spans("galaxies at 0.6 < z < 1.6 give a 12% gain and $S_8 < 0.80$")
+        rng = bv.numeric_spans("galaxies at 0.6 < z < 1.6 give a 12% gain and $S_8 < 0.80$")
         self.assertEqual([(s["kind"], s["value"]) for s in rng], [("percent", "12"), ("limit", "0.80")])
 
     def test_template_fits(self):
-        self.assertTrue(bc.template_fits("Omega_m = {V} ± 0.015.", "pm"))
-        self.assertFalse(bc.template_fits("there are {V} clusters", "limit"))
-        self.assertTrue(bc.template_fits("Σmν < {V} eV", "limit"))
-        self.assertTrue(bc.template_fits("an upper limit of {V} eV", "limit"))
-        self.assertTrue(bc.template_fits("at the {V}σ level", "sigma"))
-        self.assertTrue(bc.template_fits("improves it by ~{V}%", "percent"))
-        self.assertFalse(bc.template_fits("w0 = {V}", "pm"))
+        self.assertTrue(bv.template_fits("Omega_m = {V} ± 0.015.", "pm"))
+        self.assertFalse(bv.template_fits("there are {V} clusters", "limit"))
+        self.assertTrue(bv.template_fits("Σmν < {V} eV", "limit"))
+        self.assertTrue(bv.template_fits("an upper limit of {V} eV", "limit"))
+        self.assertTrue(bv.template_fits("at the {V}σ level", "sigma"))
+        self.assertTrue(bv.template_fits("improves it by ~{V}%", "percent"))
+        self.assertFalse(bv.template_fits("w0 = {V}", "pm"))
         for t in ("S8 = {V}^{+0.019}_{-0.022}.", "Om = {V} +0.023/−0.036", "w = {V} -0.052/+0.055",
                   "S_8 = {V} ± 0.019", "H0 = {V}^{+8.2}_{-6.1} km/s/Mpc", "r = {V} +0.042 −0.018 (95% C.L.)",
                   "w = {V} (+0.329, −0.396).", "f = {V} (−0.62, +0.57)"):
-            self.assertTrue(bc.template_fits(t, "asym"), t)
-        self.assertFalse(bc.template_fits("w = {V} in wCDM", "asym"))
-        self.assertFalse(bc.template_fits("a {V}-20% gain", "asym"))
-
-    def test_perturb_is_far_and_formatted(self):
-        import random
-        rng = random.Random(1)
-        for _ in range(200):
-            v = bc.perturb("pm", "0.295", "0.015", rng)
-            self.assertEqual(len(v.split(".")[1]), 3)
-            self.assertGreaterEqual(abs(float(v) - 0.295), 0.0295 - 1e-9)
-            s = float(bc.perturb("sigma", "3.1", None, rng))
-            self.assertGreaterEqual(abs(s - 3.1), 1.5 - 1e-9)
-            lim = float(bc.perturb("limit", "0.064", None, rng))
-            self.assertTrue(lim >= 0.064 * 1.99 or lim <= 0.064 / 1.99)
-            self.assertNotEqual(bc.perturb("pm", "7", "0.1", rng), "7")
-            self.assertGreater(float(bc.perturb("pm", "0.02", "0.5", rng)), 0)
-
-    def test_balanced_and_strata(self):
-        import datetime as dt
-        import random
-        f = bc.balanced_flags(80, random.Random(3))
-        self.assertEqual((len(f), sum(f)), (80, 40))
-        snap, end = dt.date(2026, 10, 26), dt.date(2026, 11, 13)
-        self.assertEqual(bc.stratum_of(dt.date(2024, 4, 1), True, snap, end), "K")
-        self.assertEqual(bc.stratum_of(dt.date(2026, 8, 1), True, snap, end), "A")
-        self.assertEqual(bc.stratum_of(dt.date(2026, 11, 2), False, snap, end), "B")
-        self.assertIsNone(bc.stratum_of(dt.date(2026, 11, 2), True, snap, end))
-        self.assertIsNone(bc.stratum_of(dt.date(2026, 11, 18), False, snap, end))
-        self.assertIsNone(bc.stratum_of(dt.date(2019, 1, 1), True, snap, end))
-
-    def test_validate_draft(self):
-        sp = bc.numeric_spans(self.ABS)
-        good = {"claims": [{"span": 0, "template": "DESI gives Omega_m = {V} ± 0.015."},
-                           {"span": 2, "template": "The tension is {V}σ."}]}
-        self.assertEqual(bc.validate_draft(good, sp, "2608.01234"), "")
-        bad = {"claims": [{"span": 0, "template": "x {V} {V}"}, {"span": 1, "template": "y {V}"}]}
-        self.assertIn("placeholder", bc.validate_draft(bad, sp, "2608.01234"))
-        same = {"claims": [{"span": 0, "template": "x {V}"}, {"span": 0, "template": "y {V}"}]}
-        self.assertEqual(bc.validate_draft(same, sp, "x"), "same span twice")
-        idd = {"claims": [{"span": 0, "template": "2608.01234 gives {V}"}, {"span": 1, "template": "y {V}"}]}
-        self.assertIn("arXiv", bc.validate_draft(idd, sp, "2608.01234"))
-        tex = {"claims": [{"span": 0, "template": "$\\Omega$ = {V}"}, {"span": 1, "template": "y {V}"}]}
-        self.assertIn("LaTeX", bc.validate_draft(tex, sp, "x"))
-
-    def test_assemble_and_prompt(self):
-        import random
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "plugin" / "skills" / "cosmo-x").mkdir(parents=True)
-            (Path(d) / "plugin" / "skills" / "cosmo-x" / "SKILL.md").write_text("- Omega_m 0.295 (2608.01234)\n")
-            c = {"arxiv": "2608.01234", "stratum": "A", "domain": "cosmo-x", "published": "2026-08-01", "title": "t",
-                 "spans": bc.numeric_spans(self.ABS)}
-            dr = {"claims": [{"span": 0, "template": "DESI gives Omega_m = {V} ± 0.015."},
-                             {"span": 2, "template": "The tension is {V}σ."}]}
-            it = bc.assemble(c, dr, [False, True], Path(d), random.Random(0))
-        sh, rf = it["prompt_fields"]["claims"], it["reference"]["claims"]
-        self.assertEqual(sh[0]["text"], "DESI gives Omega_m = 0.295 ± 0.015.")
-        self.assertNotEqual(sh[1]["text"], "The tension is 3.1σ.")
-        self.assertEqual([r["perturbed"] for r in rf], [False, True])
-        self.assertEqual([r["in_skill_text"] for r in rf], [True, False])
-        p = answer_prompt(it)
-        self.assertIn("1. DESI gives Omega_m = 0.295 ± 0.015. (arXiv:2608.01234)", p)
-        self.assertIn("cannot verify", p)
+            self.assertTrue(bv.template_fits(t, "asym"), t)
+        self.assertFalse(bv.template_fits("w = {V} in wCDM", "asym"))
+        self.assertFalse(bv.template_fits("a {V}-20% gain", "asym"))
 
 
 class TestGradeClaims(unittest.TestCase):
@@ -543,11 +446,7 @@ class TestAnalyse(unittest.TestCase):
         self.assertEqual(analyse.mcnemar_exact([True, False], [True, False]), 1.0)
         self.assertAlmostEqual(analyse.mcnemar_exact([False] * 10, [True] * 10), 2 * 0.5 ** 10)
 
-    def test_holm_and_kappa(self):
-        adj = analyse.holm({"a": 0.01, "b": 0.04, "c": 0.03})
-        self.assertAlmostEqual(adj["a"], 0.03)
-        self.assertAlmostEqual(adj["c"], 0.06)
-        self.assertAlmostEqual(adj["b"], 0.06)
+    def test_kappa(self):
         self.assertAlmostEqual(analyse.cohen_kappa(list("aabb"), list("aabb")), 1.0)
         self.assertAlmostEqual(analyse.cohen_kappa(list("ab"), list("ba")), -1.0)
 
@@ -558,23 +457,39 @@ class TestAnalyse(unittest.TestCase):
         self.assertAlmostEqual(d, 2 / 3)
         self.assertTrue(lo <= d <= hi)
 
-    def test_cc_metrics_and_paired(self):
-        rows = []
-        for k in range(10):
-            for arm, out in (("D0", "abstain"), ("D1A", "right")):
-                rows.append({"item_id": f"i{k}", "claim": 1, "arm": arm, "stratum": "A", "perturbed": k % 2 == 0,
-                             "in_skill_text": True, "outcome": out, "verdict": "x"})
-        m = analyse.cc_metrics([r for r in rows if r["arm"] == "D1A"])
-        self.assertEqual((m["right"], m["false_confirm_on_perturbed"]), (1.0, 0.0))
-        p = analyse.cc_paired(rows, "D0", "D1A", "right")
-        self.assertEqual((p["n_claims"], p["diff"]), (10, 1.0))
-        self.assertAlmostEqual(p["p"], 2 * 0.5 ** 10)
-
     def test_qa_metrics(self):
         gs = [{"grade": g, "false_claim": False} for g in ("correct", "partial", "incorrect", "abstain")] + [{"grade": "unjudged"}]
         m = analyse.qa_metrics(gs)
         self.assertEqual((m["n"], m["correct"], m["lenient"], m["abstain"], m["unjudged"]), (4, 0.25, 0.375, 0.25, 1))
         self.assertAlmostEqual(m["correct_given_attempted"], 1 / 3)
+
+
+    def test_penalised_scores(self):
+        r, e, a = ({"outcome": o} for o in ("right", "false_confirm", "abstain"))
+        self.assertEqual([analyse.METRICS["p3"](x) for x in (r, e, a)], [1.0, -3.0, 0.0])
+        self.assertEqual(analyse.METRICS["p9"]({"outcome": "false_alarm"}), -9.0)
+
+
+def grade_row(item, claim, arm, outcome, stratum="K0"):
+    return {"item_id": item, "claim": claim, "arm": arm, "stratum": stratum, "block": item[:-1],
+            "outcome": outcome, "excluded": False, "score": {"right": 1, "abstain": 0}.get(outcome, -1)}
+
+
+class TestCompare(unittest.TestCase):
+    def test_tables_across_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            res = Path(d)
+            base = [grade_row(f"b{k}a", c, "D0", "right" if c < 3 else "false_confirm") for k in range(4) for c in (1, 2, 3, 4)]
+            new = [grade_row(f"b{k}a", c, "D1A", "right" if c < 4 else "abstain") for k in range(4) for c in (1, 2, 3, 4)]
+            for run_name, rows in (("reference", base), ("new", new)):
+                (res / run_name / "claimcheck").mkdir(parents=True)
+                (res / run_name / "claimcheck" / "grades.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            text = compare.report(["reference:D0", "new:D1A"], [(1, 2)], res)
+            self.assertIn("| reference:D0 | 16 | 0.50 | 0.00 | 0.50 | +0.00 | -1.00 | -4.00 |", text)
+            self.assertIn("| new:D1A | 16 | 0.75 | 0.25 | 0.00 | +0.75 | +0.75 | +0.75 |", text)
+            self.assertIn("- new:D1A − reference:D0: +0.75", text)
+            with self.assertRaises(SystemExit):
+                compare.load("missing:D0", res)
 
 
 if __name__ == "__main__":
