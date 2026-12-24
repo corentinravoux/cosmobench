@@ -10,6 +10,8 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+from stub import stub_checkout
+
 from cosmobench import local
 from cosmobench.arms import ARMS, DRAFTER, JUDGE, build_command, build_env
 from cosmobench.common import CLAUDE_MODEL
@@ -127,7 +129,8 @@ class PilotGateTest(unittest.TestCase):
 class MockServerTest(unittest.TestCase):
     def test_scripted_replies(self):
         from cosmobench import local_mock
-        with tempfile.TemporaryDirectory() as t:
+        with tempfile.TemporaryDirectory() as t, \
+                mock.patch.object(local_mock, "DEFAULT_REPO", stub_checkout(Path(t) / "repo")):
             local_mock.Handler.log_path = Path(t) / "req.jsonl"
             srv = ThreadingHTTPServer(("127.0.0.1", 0), local_mock.Handler)
             threading.Thread(target=srv.serve_forever, daemon=True).start()

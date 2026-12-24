@@ -341,11 +341,11 @@ class TestRun(unittest.TestCase):
             def ex(cmd, env, cwd, timeout, stdin):
                 calls.append(stdin)
                 return [result("usage limit", err=True)]
-            code = run.run_loop(items, ["D0"], 1, ex, out, workdir=Path(d), base_env={}, log=lambda *_: None)
+            code = run.run_loop(items, ["D0"], 1, ex, out, repo=REPO, workdir=Path(d), base_env={}, log=lambda *_: None)
             self.assertEqual((code, len(calls)), (2, 3))
             self.assertEqual(run.done_keys(out), set())
             ok = lambda *a: [result()]
-            self.assertEqual(run.run_loop(items[:2], ["D0", "D1"], 1, ok, out, workdir=Path(d), base_env={},
+            self.assertEqual(run.run_loop(items[:2], ["D0", "D1"], 1, ok, out, repo=REPO, workdir=Path(d), base_env={},
                                           log=lambda *_: None), 0)
             self.assertEqual(len(run.done_keys(out)), 4)
 

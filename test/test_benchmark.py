@@ -325,8 +325,8 @@ class TestArmsV5(unittest.TestCase):
         items = [{"id": "x", "bench": "claimcheck", "stratum": "K", "prompt_fields": {"claims": [{"text": "t", "arxiv": "1"}]}},
                  {"id": "y", "bench": "claimcheck", "stratum": "B", "prompt_fields": {"claims": [{"text": "t", "arxiv": "1"}]}}]
         with tempfile.TemporaryDirectory() as d:
-            run_loop(items, ["D0", "D1A", "D0F", "D1F"], 1, ex, Path(d) / "a.jsonl", workdir=Path(d), base_env={},
-                     log=lambda *a: None)
+            run_loop(items, ["D0", "D1A", "D0F", "D1F"], 1, ex, Path(d) / "a.jsonl", repo=stub_checkout(Path(d) / "repo"),
+                     workdir=Path(d), base_env={}, log=lambda *a: None)
             arms = Counter((json.loads(line)["item_id"], json.loads(line)["arm"])
                            for line in (Path(d) / "a.jsonl").read_text().splitlines())
         self.assertEqual(len(calls), 6)
