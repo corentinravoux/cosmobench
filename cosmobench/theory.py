@@ -127,16 +127,18 @@ def values(text: str, abstract: str) -> list[dict]:
 
 def shift(v: dict, rng: random.Random) -> str:
     """Another value: v5's shift for a measurement, a limit, σ or a percentage; a factor 1.3 to 2 for a plain value.
-    Never a number that the passage already holds, nor a percentage above 100 for one below."""
+    Never a number that the passage already holds, nor a percentage above 100 for one below,
+    nor a value above 1 for one below, which may be a fraction."""
     near = {float(x) for x in re.findall(r"\d+(?:\.\d+)?", v["context"])}
-    share = re.search(r"⟫\s*\$?\s*\\?%", v["context"]) and abs(float(v["value"])) <= 100
+    old = abs(float(v["value"]))
+    share = re.search(r"⟫\s*\$?\s*\\?%", v["context"]) and old <= 100
     for _ in range(100):
         if v["kind"] == "value":
             f = rng.uniform(1.3, 2)
             new = b._fmt(float(v["value"]) * (f if rng.random() < 0.5 else 1 / f), v["value"])
         else:
             new, _mode = b.perturb_number(v, [v], rng)
-        if abs(float(new)) not in near and float(new) and not (share and abs(float(new)) > 100):
+        if abs(float(new)) not in near and float(new) and not (share and abs(float(new)) > 100) and not old < 1 <= abs(float(new)):
             return new
     raise ValueError(f"no other value for {v['value']}")
 
@@ -205,7 +207,9 @@ def sample(repo: Path, wanted: dict[str, int], frames: dict[str, Path], exclude:
     """Random eligible papers per stratum. Papers with a slip listed by the skills are left out."""
     slips = set(re.findall(r"arXiv:\s?(\d{4}\.\d{4,5})", "\n".join(
         t for f, t in b.plugins.load(repo).texts() if f.name == "stale-claims.md")))
-    out, tried = [], Counter()
+    wanted = {s: n for s, n in wanted.items() if n}
+    out = [p for p in read_jsonl(SET / "candidates.jsonl") if p["stratum"] not in wanted]    # strata drawn before stay
+    tried = Counter()
     for stratum, n in wanted.items():
         pool = [p for p in read_jsonl(frames[stratum]) if p["primary"] in PRIMARY and p["arxiv"] not in exclude | slips]
         random.Random(f"{SEED}:{stratum}").shuffle(pool)
@@ -310,7 +314,8 @@ def render(p: dict, dr: dict, pool: list[dict], rng: random.Random) -> list[dict
         if kind == "value":
             v = p["body"]["values"][d["passage"]]
             new = shift(v, rng)
-            c.update(true_text=d["template"].replace("{V}", v["value"]), pert_text=d["template"].replace("{V}", new),
+            text = d["template"].replace("\\{V}", "{V}")      # a stray backslash of the drafter
+            c.update(true_text=text.replace("{V}", v["value"]), pert_text=text.replace("{V}", new),
                      mode="shift", kind=v["kind"], value_true=v["value"], value_pert=new, evidence=v["context"])
         else:
             v = p["body"]["conventions"][d["convention"]]
@@ -357,7 +362,7 @@ def call(arm, schema, prompt, ctx) -> tuple[dict | None, float, str]:
     return (res if good else None), rec.get("cost_usd") or 0.0, rec.get("error", "")[:200]
 
 
-def draft(ctx, workers: int) -> int:
+def draft(ctx, workers: int, limit: int | None = None) -> int:
     out = SET / "drafts.jsonl"
     done = {d["arxiv"] for d in read_jsonl(out)}
 
@@ -368,7 +373,7 @@ def draft(ctx, workers: int) -> int:
         probs = {t: problem(t, d.get(t) or {}, p) for t in (*ABSTRACT_TYPES, *BODY_TYPES)}
         b._append(out, {"arxiv": p["arxiv"], "stratum": p["stratum"], "draft": d, "problems": probs, "cost_usd": cost})
         return True, f"{p['stratum']} {p['arxiv']} {({t: v or 'ok' for t, v in probs.items()})}"
-    return b.run_tasks([p for p in read_jsonl(SET / "candidates.jsonl") if p["arxiv"] not in done], work, workers)
+    return b.run_tasks([p for p in read_jsonl(SET / "candidates.jsonl") if p["arxiv"] not in done][:limit], work, workers)
 
 
 def verify(ctx, workers: int, frames: dict[str, Path]) -> int:
@@ -403,6 +408,12 @@ def verify(ctx, workers: int, frames: dict[str, Path]) -> int:
     return b.run_tasks([d for d in read_jsonl(SET / "drafts.jsonl") if d["arxiv"] not in done], work, workers)
 
 
+def survives(v: dict) -> bool:
+    """Two usable claims, one of them from the body. In A and B a claim guessed without the paper is not usable."""
+    good = [c for c in v["claims"] if c["verified"] and not (v["stratum"] in b.BLIND_DROP and c["blind_hit"])]
+    return len(good) >= 2 and any(c["type"] in BODY_TYPES for c in good)
+
+
 def report() -> None:
     drafts, ver = read_jsonl(SET / "drafts.jsonl"), read_jsonl(SET / "verified.jsonl")
     claims = [c for v in ver for c in v["claims"]]
@@ -411,8 +422,9 @@ def report() -> None:
         cs = [c for c in claims if c["type"] == t]
         print(f"{t}: drafted {why['ok']}/{len(drafts)}, verified {sum(c['verified'] for c in cs)}/{len(cs)}, "
               f"blind hits {sum(bool(c['blind_hit']) for c in cs)}; not drafted: {dict((k, n) for k, n in why.items() if k != 'ok')}")
-    two = sum(sum(c["verified"] for c in v["claims"]) >= 2 and any(c["verified"] and c["type"] in BODY_TYPES for c in v["claims"]) for v in ver)
-    print(f"papers with >= 2 verified claims, one from the body: {two}/{len(ver)}")
+    for s in sorted({v["stratum"] for v in ver}):
+        vs = [v for v in ver if v["stratum"] == s]
+        print(f"{s}: {sum(map(survives, vs))}/{len(vs)} papers keep two usable claims, one from the body")
     cost = [sum(r["cost_usd"] or 0 for r in rs) for rs in (drafts, ver)]
     print(f"cost: draft ${cost[0]:.2f}, verify and blind ${cost[1]:.2f}, ${sum(cost) / max(1, len(drafts)):.3f} per paper")
 
@@ -423,6 +435,7 @@ def main(argv=None) -> int:
     ap.add_argument("n", nargs="*", type=int, help="sample: papers of K, A, K0")
     ap.add_argument("--repo", type=Path, default=DEFAULT_REPO)
     ap.add_argument("--workers", type=int, default=1)
+    ap.add_argument("--limit", type=int, help="draft: at most this many more papers")
     a = ap.parse_args(argv)
     if ITEM_SET == "claimcheck":
         raise SystemExit("set BENCH_SET to the theory set: the default is the v5 set of cosmoskill")
@@ -436,7 +449,7 @@ def main(argv=None) -> int:
         sample(a.repo, dict(zip(frames, a.n)), frames, used)
         return 0
     ctx = (find_claude_bin(), build_env(dict(os.environ)), make_executor(a.repo), a.repo)
-    return draft(ctx, a.workers) if a.step == "draft" else verify(ctx, a.workers, frames)
+    return draft(ctx, a.workers, a.limit) if a.step == "draft" else verify(ctx, a.workers, frames)
 
 
 if __name__ == "__main__":
