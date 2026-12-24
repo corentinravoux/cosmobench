@@ -17,6 +17,9 @@ stored runs are unchanged: `analyse` and `compare` give the same files byte for 
 - **Fixed:** the item builder counted every paper of the plugin's index as covered by the
   plugin, so K0 and B would have come out empty with cosmoskill 1.3 or later; and it found no
   bibliography in cosmoskill 1.3.2, whose tables are `.txt`. v5 was built on 1.1.0 and is not affected.
+- **`cosmobench/theory.py`** drafts and verifies claims from the body of theory papers, equations
+  and conventions, beside the abstract types. Prototype only: no theory item set exists yet.
+- The tests no longer need a cosmoskill checkout on disk (three failed in CI).
 - `cost --project` counts the calls of the current item set instead of fixed numbers.
 
 ## 5.0.0 — 2026-12-02
