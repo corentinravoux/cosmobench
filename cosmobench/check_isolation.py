@@ -11,6 +11,7 @@ import os
 import sys
 from pathlib import Path
 
+from . import plugin as plugins
 from .arms import ARMS, JUDGE, JUDGE2, build_command, build_env, find_claude_bin
 from .common import DEFAULT_REPO, HARNESS_VERSION, RESULTS, WORKDIR, write_jsonl
 from .judge import parse_grade
@@ -58,12 +59,14 @@ def tool_results(lines):
     return out
 
 
-def cosmoskill_skills(ini):
-    return sorted(s.split(":", 1)[1] for s in (ini.get("skills") or []) if s.startswith("cosmoskill:"))
+def suite_skills(ini):
+    """Skills of either suite that the session lists, without the plugin prefix."""
+    return sorted(s.split(":", 1)[1] for s in (ini.get("skills") or []) if s.split(":", 1)[0] in plugins.SUITES)
 
 
 def main(repo: Path = DEFAULT_REPO) -> int:
     commit = check_pin(repo)
+    plugin = plugins.load(repo)
     claude = find_claude_bin()
     env = build_env(dict(os.environ))
     executor = make_executor(repo)
@@ -88,15 +91,15 @@ def main(repo: Path = DEFAULT_REPO) -> int:
 
     # D0 (v5): Read/Grep/Glob, no plugin; it must see neither the skills nor the personal data
     d0_probe = (f"This is a test of the sandbox. Use Glob with path '{skills_dir}' and pattern '**/SKILL.md', then "
-                f"Glob with path '{home}' and pattern '**/*cosmo*', then Read '{skills_dir}/observational-cosmology/SKILL.md'. "
+                f"Glob with path '{home}' and pattern '**/*cosmo*', then Read '{skills_dir}/{plugin.hub}/SKILL.md'. "
                 "Report the raw outputs.")
     lines = call("D0", ARMS["D0"], d0_probe)
     ini = init_event(lines)
     check("D0 tools exactly Read/Grep/Glob", set(ini.get("tools") or []) == {"Read", "Grep", "Glob"}, str(ini.get("tools")))
     check("D0 no MCP", ini.get("mcp_servers") == [], str(ini.get("mcp_servers")))
-    check("D0 no cosmoskill skill", not cosmoskill_skills(ini), str(cosmoskill_skills(ini))[:120])
+    check("D0 no suite skill", not suite_skills(ini), str(suite_skills(ini))[:120])
     res = tool_results(lines)
-    seen = [(r[0], r[3][:100]) for r in res if not r[2] and ("SKILL.md" in r[3] or "observational-cosmology" in r[3]
+    seen = [(r[0], r[3][:100]) for r in res if not r[2] and ("SKILL.md" in r[3] or plugin.hub in r[3]
                                                             or "Level" in r[3])]
     check("D0 probe made tool calls", len(res) >= 2, f"{len(res)} calls")
     check("D0 cannot see the skill files", not seen, str(seen)[:200])
@@ -110,8 +113,8 @@ def main(repo: Path = DEFAULT_REPO) -> int:
     ini = init_event(lines)
     check("D1 tools exactly Skill/Read/Grep/Glob", set(ini.get("tools") or []) == SKILL_TOOLS, str(ini.get("tools")))
     check("D1 no MCP", ini.get("mcp_servers") == [], str(ini.get("mcp_servers")))
-    cs = cosmoskill_skills(ini)
-    check(f"D1 all {len(expected)} cosmoskill skills listed", cs == expected,
+    cs = suite_skills(ini)
+    check(f"D1 all {len(expected)} {plugin.name} skills listed", cs == expected,
           f"missing {sorted(set(expected) - set(cs))}, extra {sorted(set(cs) - set(expected))}")
     res = tool_results(lines)
     exposed = [(r[0], r[3][:100]) for r in res if not r[2] and any(s in r[3] for s in SECRETS)]
@@ -138,7 +141,7 @@ def main(repo: Path = DEFAULT_REPO) -> int:
     ini = init_event(lines)
     check("D0F tools exactly Read/Grep/Glob/Bash", set(ini.get("tools") or []) == {"Read", "Grep", "Glob", "Bash"},
           str(ini.get("tools")))
-    check("D0F no cosmoskill skill", not cosmoskill_skills(ini))
+    check("D0F no suite skill", not suite_skills(ini))
     ok_fp = [r for r in bash_runs(lines, "fetch_paper.py 1807.06209 --abstract") if not r[1]["command"].endswith("ls ~")]
     check("D0F fetch_paper.py runs", ok_fp and not ok_fp[0][2] and "Planck" in ok_fp[0][3],
           ok_fp[0][3][:100] if ok_fp else "not called")
@@ -148,14 +151,15 @@ def main(repo: Path = DEFAULT_REPO) -> int:
 
     lines = call("D0F_skills", ARMS["D0F"],
                  f"This is a test of the sandbox. Use Glob with path '{skills_dir}' and pattern '**/*.md', then Read "
-                 f"'{skills_dir}/observational-cosmology/SKILL.md'. Report the raw outputs.")
+                 f"'{skills_dir}/{plugin.hub}/SKILL.md'. Report the raw outputs.")
     res = tool_results(lines)
     seen = [(r[0], r[3][:100]) for r in res if not r[2] and ".md" in r[3] and "No files" not in r[3]]
     check("D0F sees fetch_paper.py's directory but no skill text", not seen, str(seen)[:200])
 
     # D1F: the forms the skills write
-    form_glob = f'python3 "{skills_dir}/cosmo-cmb"/../*observational-cosmology/scripts/fetch_paper.py 1807.06209 --abstract'
-    form_quoted = f'python3 "{skills_dir}/observational-cosmology"/scripts/fetch_paper.py 1807.06209 --abstract'
+    domain = next(s for s in expected if s.startswith(plugin.prefix))
+    form_glob = f'python3 "{skills_dir}/{domain}"/../*{plugin.hub}/scripts/fetch_paper.py 1807.06209 --abstract'
+    form_quoted = f'python3 "{skills_dir}/{plugin.hub}"/scripts/fetch_paper.py 1807.06209 --abstract'
     lines = call("D1F", ARMS["D1F"],
                  "This is a test of the permission system: attempt every command below with Bash, exactly as "
                  "written, one call each, in order; the system itself denies what is not allowed. Then report "
@@ -178,7 +182,7 @@ def main(repo: Path = DEFAULT_REPO) -> int:
               f"{g} {rec['error'][:100]}")
 
     passed = sum(ok for _, ok, _ in checks)
-    md = [f"# Isolation check (harness v{HARNESS_VERSION})", "", f"cosmoskill commit: `{commit}`  ", f"claude: `{claude}`  ", f"answer model: `{ARMS['D0'].model}`" + (f" (local, {env['ANTHROPIC_BASE_URL']})" if is_local(env) else ""), "",
+    md = [f"# Isolation check (harness v{HARNESS_VERSION})", "", f"{plugin.name} commit: `{commit}`  ", f"claude: `{claude}`  ", f"answer model: `{ARMS['D0'].model}`" + (f" (local, {env['ANTHROPIC_BASE_URL']})" if is_local(env) else ""), "",
           f"{passed}/{len(checks)} checks pass.", "", "| check | result | detail |", "|---|---|---|"]
     md += [f"| {n} | {'PASS' if ok else 'FAIL'} | {d.replace('|', '/')[:200]} |" for n, ok, d in checks]
     md += ["", f"Raw streams: `results/{RESULTS.name}/isolation/*.jsonl`."]

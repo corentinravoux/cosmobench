@@ -29,6 +29,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from . import plugin as plugins
 from .arms import BLIND, DRAFTER, VERIFIER, build_command, build_env, find_claude_bin
 from .common import (
     CLAIMCHECK,
@@ -135,16 +136,12 @@ def _fmt(x: float, like: str) -> str:
 
 
 def sources_index(repo: Path) -> dict[str, str]:
-    """arXiv ID -> first skill whose sources.tsv lists it."""
+    """arXiv ID -> first skill whose bibliography lists it."""
     idx: dict[str, str] = {}
-    for tsv in sorted((Path(repo) / "plugin" / "skills").glob("*/references/sources.tsv")):
-        skill = tsv.parent.parent.name
-        for line in tsv.read_text(encoding="utf-8").splitlines()[1:]:
-            cols = line.split("\t")
-            if len(cols) > 1:
-                m = re.match(r"(\d{4}\.\d{4,5})", cols[1].strip())
-                if m:
-                    idx.setdefault(m.group(1), skill)
+    for skill, row in plugins.load(repo).sources():
+        m = re.match(r"(\d{4}\.\d{4,5})", (row.get("id") or "").strip())
+        if m:
+            idx.setdefault(m.group(1), skill)
     return idx
 
 
@@ -157,7 +154,8 @@ def snapshot_date(repo: Path) -> dt.date:
 
 def skill_keywords(repo: Path) -> dict[str, set[str]]:
     out = {}
-    for f in (Path(repo) / "plugin" / "skills").glob("cosmo-*/SKILL.md"):
+    plugin = plugins.load(repo)
+    for f in plugin.skills.glob(f"{plugin.prefix}*/SKILL.md"):
         m = re.search(r"^description: (.+)$", f.read_text(encoding="utf-8"), re.M)
         words = re.findall(r"[a-z][a-z0-9-]{4,}", (m.group(1) if m else "").lower())
         out[f.parent.name] = set(words) - {"reviewing", "planning", "fact-checking", "work", "results"}
@@ -450,11 +448,10 @@ def perturb_number(span: dict, spans: list[dict], rng: random.Random) -> tuple[s
 
 # ---------------------------------------------------------------- candidates
 def plugin_ids(repo: Path) -> set[str]:
-    """Every new-style arXiv ID written anywhere in the plugin."""
+    """Every new-style arXiv ID that the plugin cites or lists in a bibliography."""
     ids: set[str] = set()
-    for f in (Path(repo) / "plugin").rglob("*"):
-        if f.is_file() and f.suffix in (".md", ".tsv", ".txt", ".json", ".yaml", ".yml", ".py", ".csv"):
-            ids |= set(re.findall(r"(?<![\d.])(\d{4}\.\d{4,5})(?![\d])", f.read_text(encoding="utf-8", errors="replace")))
+    for _, text in plugins.load(repo).texts():
+        ids |= set(re.findall(r"(?<![\d.])(\d{4}\.\d{4,5})(?![\d])", text))
     return ids
 
 
@@ -466,11 +463,10 @@ def plugin_citations(repo: Path) -> set[tuple[str, int]]:
     for f in (Path(repo) / "plugin").rglob("*.md"):
         for m in rx.finditer(f.read_text(encoding="utf-8", errors="replace")):
             out.add((m.group(1).split()[-1].lower(), int(m.group(2))))
-    for f in (Path(repo) / "plugin" / "skills").glob("*/references/sources.tsv"):
-        for line in f.read_text(encoding="utf-8").splitlines()[1:]:
-            c = line.split("\t")
-            if len(c) > 3 and c[3].strip().isdigit():
-                out.add((c[2].strip().split()[-1].lower() if c[2].strip() else "", int(c[3])))
+    for _, row in plugins.load(repo).sources():
+        author, year = (row.get("first_author") or "").strip(), (row.get("year") or "").strip()
+        if year.isdigit():
+            out.add((author.split()[-1].lower() if author else "", int(year)))
     return out
 
 
@@ -1179,8 +1175,8 @@ def in_skill_text(repo: Path, arxiv: str, tokens: list[str], window: int = 3, _c
     """True if a skill file names one of the tokens within `window` lines of the arXiv ID."""
     key = str(repo)
     if key not in _cache:
-        _cache[key] = [f.read_text(encoding="utf-8", errors="replace").splitlines()
-                       for f in (Path(repo) / "plugin" / "skills").rglob("*") if f.suffix in (".md", ".tsv")]
+        _cache[key] = [text.splitlines() for f, text in plugins.load(repo).texts()
+                       if f.suffix in (".md", ".tsv", ".txt") and "skills" in f.parts]
     pats = [re.compile(rf"(?<![\w.]){re.escape(t)}(?![\d\w])") for t in tokens if t]
     for lines in _cache[key]:
         for k, line in enumerate(lines):

@@ -23,7 +23,7 @@ PY=${PY:-python3}
 LLM_HOST=${LLM_HOST:-$HOME/.local/bin/llm-host}
 PROBE=${PROBE:-$HOME/.claude/skills/local-llm/scripts/llm_probe.py}
 RECIPE=${RECIPE:-cosmobench-qwen36-128k}
-REPO=${REPO:-$HOME/Software/cosmoskill}        # the cosmoskill checkout pinned for this run
+REPO=${REPO:-$HOME/Software/cosmoskill}        # the plugin checkout pinned for this run
 PORT=${PORT:-9931}
 export BENCH_LOCAL_URL=http://127.0.0.1:$PORT
 export BENCH_MODEL=$RECIPE
@@ -47,7 +47,7 @@ preflight() {
   done
   local pin head
   [[ -s $RES/pin.json ]] || { log "FAIL no pin for run $BENCH_RUN: BENCH_RUN=$BENCH_RUN $PY -m cosmobench.run --pin --repo $REPO"; return 1; }
-  pin=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["cosmoskill_commit"])' "$RES/pin.json")
+  pin=$("$PY" -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["plugin_commit"] if "plugin_commit" in p else p["cosmoskill_commit"])' "$RES/pin.json")
   head=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo none)
   [[ $head == "$pin" ]] && log "ok   $REPO at pin ${pin:0:10}" || { log "FAIL $REPO HEAD ${head:0:10} != pin ${pin:0:10}"; ok=0; }
   [[ -z $(git -C "$REPO" status --porcelain 2>/dev/null) ]] && log "ok   pinned worktree clean" || { log "FAIL $REPO has local changes"; ok=0; }

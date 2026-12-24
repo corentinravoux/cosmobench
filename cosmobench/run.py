@@ -1,12 +1,14 @@
 """Run answer calls: one headless call per (item, arm, rep), resumable.
 
-    BENCH_RUN=<run> python -m cosmobench.run --pin [--repo PATH]   pin the cosmoskill commit of this run
+    BENCH_RUN=<run> python -m cosmobench.run --pin [--repo PATH]   pin the plugin commit of this run
     BENCH_RUN=<run> python -m cosmobench.run --bench claimcheck [--arms D0,D1A] [--model ID] [--reps N]
                         [--limit N] [--items id,id] [--per-stratum N] [--dry-run]
 
 A run is one set of answers in results/<run>/ (default run: `reference`, the v5 run of
 2026-11-22), with its own pin file results/<run>/pin.json. --model answers with another model
 than the default (claude-opus-5-5), e.g. claude-haiku-5-5; it is recorded in every answer.
+The plugin is the one of the checkout (--repo, BENCH_REPO): cosmoskill or thcosmoskill. The pin
+also records the item set (BENCH_SET), and a run refuses the items of another set.
 Every call runs in the hermetic sandbox of cosmobench.sandbox (bwrap; $HOME hidden).
 """
 from __future__ import annotations
@@ -21,6 +23,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
+from . import plugin as plugins
 from .arms import (
     ARMS,
     ARMS_BY_BENCH,
@@ -32,6 +35,7 @@ from .arms import (
 from .common import (
     DEFAULT_REPO,
     HARNESS_VERSION,
+    ITEM_SET,
     PIN,
     RESULTS,
     WORKDIR,
@@ -58,17 +62,16 @@ def touches_config(target: str, cfg: Path | None = None) -> bool:
 
 
 def touches_personal_layer(target: str, home: Path | None = None) -> bool:
-    """True if a tool target reaches the real personal layer ~/.cosmoskill.
+    """True if a tool target reaches a real personal layer (~/.cosmoskill, ~/.thcosmoskill).
 
     A Glob target is "<path> <pattern>"; a project-layer lookup (".cosmoskill/" under the
     empty work directory) is not a leak."""
     home = str(home or Path.home())
-    personal = home.rstrip("/") + "/.cosmoskill"
     t = target.replace("~/", home.rstrip("/") + "/").replace("$HOME/", home.rstrip("/") + "/")
-    if personal in t:
+    if any(f"{home.rstrip('/')}/.{suite}" in t for suite in plugins.SUITES):
         return True
     parts = t.split(" ", 1)
-    if len(parts) == 2 and parts[0].rstrip("/") == home.rstrip("/") and ".cosmoskill" in parts[1]:
+    if len(parts) == 2 and parts[0].rstrip("/") == home.rstrip("/") and plugins.LAYER_RE.search(parts[1]):
         return True
     return False
 
@@ -191,30 +194,31 @@ def repo_commit(repo: Path) -> str:
                           text=True, check=True).stdout.strip()
 
 
-def pinned_commit(config: Path = PIN) -> str | None:
-    if not Path(config).exists():
-        return None
-    return json.loads(Path(config).read_text()).get("cosmoskill_commit")
+def read_pin(config: Path = PIN) -> dict:
+    return json.loads(Path(config).read_text()) if Path(config).exists() else {}
 
 
 def check_pin(repo: Path, config: Path = PIN) -> str:
     """The pinned commit, if the checkout is at it with no uncommitted change to tracked files
     (an uncommitted edit would run under the pinned commit's name)."""
-    pin = pinned_commit(config)
+    pinned = read_pin(config)
+    name, pin = plugins.pinned(pinned)
     head = repo_commit(repo)
     if pin is None:
         raise SystemExit(f"no pinned commit in {config}: run `python -m cosmobench.run --pin` first")
     if pin != head:
-        raise SystemExit(f"cosmoskill HEAD {head[:10]} differs from pinned {pin[:10]}; refusing")
+        raise SystemExit(f"{repo} HEAD {head[:10]} differs from the pinned {name} {pin[:10]}; refusing")
+    if pinned.get("item_set", "claimcheck") != ITEM_SET:
+        raise SystemExit(f"this run is pinned to the item set {pinned.get('item_set', 'claimcheck')}, not {ITEM_SET}; refusing")
     dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"],
                            capture_output=True, text=True).stdout.strip()
     if dirty:
-        raise SystemExit(f"cosmoskill has uncommitted changes; commit or stash them first:\n{dirty}")
+        raise SystemExit(f"{name} has uncommitted changes; commit or stash them first:\n{dirty}")
     return head
 
 
 def run_loop(items: list[dict], arms: list[str], reps: int, executor: Executor, out_path: Path, *,
-             claude_bin: str = "claude", repo: Path = DEFAULT_REPO, commit: str = "", timeout: float = 1800, workdir: Path = WORKDIR,
+             claude_bin: str = "claude", repo: Path = DEFAULT_REPO, plugin: str = "", commit: str = "", timeout: float = 1800, workdir: Path = WORKDIR,
              base_env: dict | None = None, log=print, model: str | None = None) -> int:
     done = done_keys(out_path)
     env = build_env(dict(os.environ) if base_env is None else base_env, workdir)
@@ -241,7 +245,7 @@ def run_loop(items: list[dict], arms: list[str], reps: int, executor: Executor, 
                     rec["error"] = "timeout"
                 rec.update({"item_id": item["id"], "bench": item["bench"], "arm": arm_name,
                             "rep": rep, "effort": arm.effort, "model": arm.model,
-                            "started_at": started, "cosmoskill_commit": commit,
+                            "started_at": started, "plugin": plugin, "plugin_commit": commit,
                             "harness": HARNESS_VERSION})
                 append_jsonl(out_path, rec)
                 log(f"{item['id']} {arm_name} rep{rep}: {rec['status']}"
@@ -299,8 +303,8 @@ def main(argv=None) -> int:
     if a.pin:
         commit = repo_commit(a.repo)
         PIN.parent.mkdir(parents=True, exist_ok=True)
-        PIN.write_text(json.dumps({"cosmoskill_commit": commit, "repo": _home_relative(a.repo),
-                                   "pinned_at": dt.date.today().isoformat()}, indent=1) + "\n")
+        PIN.write_text(json.dumps({"plugin": plugins.load(a.repo).name, "plugin_commit": commit,
+                                   "item_set": ITEM_SET, "repo": _home_relative(a.repo), "pinned_at": dt.date.today().isoformat()}, indent=1) + "\n")
         print(f"pinned {commit} for run {PIN.parent.name}")
         return 0
     if not a.bench:
@@ -322,7 +326,7 @@ def main(argv=None) -> int:
         return 0
     WORKDIR.mkdir(parents=True, exist_ok=True)
     return run_loop(items, arms, a.reps, make_executor(a.repo), RESULTS / a.bench / "answers.jsonl",
-                    claude_bin=claude_bin, repo=a.repo, commit=commit, model=a.model)
+                    claude_bin=claude_bin, repo=a.repo, plugin=plugins.load(a.repo).name, commit=commit, model=a.model)
 
 
 if __name__ == "__main__":

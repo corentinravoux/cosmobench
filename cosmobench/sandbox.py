@@ -1,6 +1,6 @@
 """Hermetic sandbox for every headless call (answers, judges, drafting).
 
-The v2 harness hid only ~/.cosmoskill. Everything else in $HOME stayed readable by the
+The v2 harness hid only the personal layer ~/.cosmoskill. Everything else in $HOME stayed readable by the
 skills-on arms' Read/Grep/Glob: data/ (the reference answers), results/, other
 repositories, and ~/.claude-alt/projects (session transcripts, memory). v3 runs
 each call under bubblewrap with an empty tmpfs on $HOME, and binds back only:
@@ -23,6 +23,7 @@ import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
+from . import plugin as plugins
 from .common import BENCH, WORKDIR
 
 KEEP_IN_CONFIG = {".credentials.json", ".claude.json"}
@@ -30,7 +31,7 @@ GATE_SRC = BENCH / "l4_gate.py"
 
 
 def fetch_paper_path(repo: Path) -> Path:
-    return Path(repo) / "plugin" / "skills" / "observational-cosmology" / "scripts" / "fetch_paper.py"
+    return plugins.load(repo).fetch_paper
 
 
 def config_dir(env: Mapping[str, str] | None = None) -> Path:

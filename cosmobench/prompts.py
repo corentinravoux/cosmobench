@@ -13,10 +13,12 @@ v3 changes from v2:
 """
 from __future__ import annotations
 
-SKILLS_SYSTEM_APPEND = (
-    "Before answering, load the cosmo-* skill or skills relevant to the question "
-    "with the Skill tool, and read their reference files when the answer needs them."
-)
+
+def skills_append(prefix: str) -> str:
+    return (
+        f"Before answering, load the {prefix}* skill or skills relevant to the question "
+        "with the Skill tool, and read their reference files when the answer needs them."
+    )
 
 
 def fetch_append(fetch_paper: str) -> str:

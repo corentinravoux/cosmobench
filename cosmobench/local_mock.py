@@ -7,7 +7,7 @@ llama-server would, with a fixed script, and logs every request (model, sampling
 thinking/effort fields, beta headers, tool names, prompt size, concurrency). The script:
 
 - the request offers the Skill tool and no tool has run yet: call Skill on the hub
-  (`cosmoskill:observational-cosmology`), so the log shows the context after a skill load;
+  (the hub, `<plugin>:<hub>`), so the log shows the context after a skill load;
 - the request offers Bash and no tool has run yet: run `fetch_paper.py <first arXiv id>
   --abstract` with the path given in the system prompt (exercises the gate hook);
 - otherwise: one `N: cannot verify — mock` line per numbered claim (or one line for a question).
@@ -23,6 +23,9 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from . import plugin as plugins
+from .common import DEFAULT_REPO
 
 LOCK = threading.Lock()
 STATE = {"in_flight": 0, "max_in_flight": 0, "n": 0}
@@ -67,8 +70,9 @@ def plan_reply(body: dict) -> dict:
     done = _tool_results(messages)
     if not done and "Skill" in tools:
         schema = (tools["Skill"].get("input_schema") or {}).get("properties") or {}
+        hub = plugins.load(DEFAULT_REPO)
         key = "skill" if "skill" in schema else (next(iter(schema)) if schema else "skill")
-        return {"tool": "Skill", "input": {key: "cosmoskill:observational-cosmology"}}
+        return {"tool": "Skill", "input": {key: f"{hub.name}:{hub.hub}"}}
     if not done and "Bash" in tools:
         m = re.search(r"python3 (\S+fetch_paper\.py)", _system_text(body.get("system")))
         a = re.search(r"arXiv:(\d{4}\.\d{4,5})", first_user)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse hook for Bash: allow only `python3 <fetch_paper.py> <args>`, in any path form.
 
-The skills write the command as `python3 "${CLAUDE_SKILL_DIR}"/../*observational-cosmology/
+The skills write the command as `python3 "${CLAUDE_SKILL_DIR}"/../*<hub>/
 scripts/fetch_paper.py …` (29 places) or `python3 "${CLAUDE_SKILL_DIR}"/scripts/fetch_paper.py …`
 (2 places). A `Bash(<prefix>:*)` permission rule matches neither (probe 2026-11-20), so the
 benchmark gates Bash with this hook instead: the command is split like the shell would, the

@@ -29,7 +29,9 @@ from pathlib import Path
 from scipy.stats import binomtest
 from scipy.stats import t as student_t
 
+from . import plugin as plugins
 from .common import RESULTS, SEED, read_jsonl
+from .run import read_pin
 
 # ---------------------------------------------------------------- CosmoPaperQA helpers (from the v3 analysis)
 N_BOOT = 10000
@@ -374,7 +376,7 @@ HCOLS = ["H", "claim", "test", "n_claims", "n_blocks", "diff", "ci_lo", "ci_hi",
 def main() -> int:
     cc = read_jsonl(RESULTS / "claimcheck" / "grades.jsonl")
     answers = read_jsonl(RESULTS / "claimcheck" / "answers.jsonl")
-    md = ["# cosmoskill benchmark v5 — analysis", ""]
+    md = [f"# {plugins.pinned(read_pin(RESULTS / 'pin.json'))[0]} benchmark v5 — analysis", ""]
     if cc:
         vrows, vflags, bad_types = validity(cc, answers)
         hyp = hypotheses(cc, validity=vflags)

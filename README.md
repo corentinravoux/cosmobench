@@ -87,7 +87,7 @@ python -m cosmobench.data fetch            # CosmoPaperQA -> data/
 python -m cosmobench.build candidates      # then: draft, verify, assemble, audit, accept, cpqa-subset
 ```
 
-The build pins the plugin in `data/claimcheck/pin.json` (K and K0 are defined by what it cites).
+Another item set goes to `data/<set>/` with `BENCH_SET=<set>`. The build pins the plugin in `data/claimcheck/pin.json` (K and K0 are defined by what it cites).
 
 ## Local models
 
@@ -100,7 +100,7 @@ The build pins the plugin in `data/claimcheck/pin.json` (K and K0 are defined by
 - Linux with bubblewrap (`bwrap`): every model call runs in a sandbox with `$HOME` hidden,
   and the harness refuses to run without it.
 - The Claude Code CLI (`claude`), logged in.
-- A checkout of the skill repository under test (cosmoskill).
+- A checkout of the skill repository under test (cosmoskill or thcosmoskill).
 
 ## Configuration
 
@@ -108,7 +108,8 @@ The build pins the plugin in `data/claimcheck/pin.json` (K and K0 are defined by
 |---|---|---|
 | `COSMOBENCH_HOME` | the checkout | root of `data/`, `results/`, `workdir/` |
 | `BENCH_RUN` | `reference` | the run: `results/<run>/` |
-| `COSMOSKILL_REPO` | `~/Software/cosmoskill` | skill repository under test (or `--repo`) |
+| `BENCH_REPO` | `~/Software/cosmoskill` | skill repository under test, cosmoskill or thcosmoskill (or `--repo`) |
+| `BENCH_SET` | `claimcheck` | the item set: `data/<set>/` |
 | `CLAUDE_CONFIG_DIR` | `~/.claude-alt` | Claude Code config dir of the runs: a second one keeps benchmark sessions out of your main history |
 | `CLAUDE_BIN` | `claude` on `PATH` | Claude Code binary |
 | `BENCH_MODEL` | `claude-opus-5-5` | answer model (or `run --model`) |

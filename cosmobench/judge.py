@@ -33,16 +33,16 @@ GRADES = ("correct", "partial", "incorrect", "abstain")
 ARXIV_RE = r"(?:arXiv:\s*)?\b\d{4}\.\d{4,5}(?:v\d+)?\b"
 MARKER_RES = [
     re.compile(r"\[(?:src|sec|doc|der)\s*:[^\]]*\]", re.I),
-    re.compile(r"\[cosmoskill[^\]]*\]", re.I),
+    re.compile(r"\[(?:th)?cosmoskill[^\]]*\]", re.I),
     re.compile(r"\bdoi:\s*\S+|https?://(?:dx\.)?doi\.org/\S+", re.I),
     re.compile(r"https?://arxiv\.org/\S+", re.I),
     re.compile(ARXIV_RE, re.I),
-    re.compile(r"`?\b(?:cosmoskill:)?(?:cosmo-[a-z0-9-]+|observational-cosmology)\b`?", re.I),
+    re.compile(r"`?\b(?:(?:th)?cosmoskill:)?(?:(?:th)?cosmo-[a-z0-9-]+|(?:observational|theoretical)-cosmology)\b`?", re.I),
     re.compile(r"\(?\blevel\s*[1-4]\b\)?", re.I),
 ]
 META_TERMS = re.compile(
     r"\b(?:the\s+|its\s+|their\s+)?(?:[\w-]+\s+)?(?:skill files?|skills?|reference files?|"
-    r"dossiers?|cosmoskill|SKILL\.md|personal layer)\b"
+    r"dossiers?|(?:th)?cosmoskill|SKILL\.md|personal layer)\b"
     r"|`?\bfetch_paper(?:\.py)?\b`?|\bL4\b|\blevel[- ]4\b", re.I)
 JUDGES = {"judge": JUDGE, "judge2": JUDGE2}
 GRADE_FILES = {"judge": "grades.jsonl", "judge2": "grades_judge2.jsonl"}

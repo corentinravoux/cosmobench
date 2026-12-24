@@ -8,18 +8,23 @@ import argparse
 import statistics
 import sys
 
-from .arms import ARMS_BY_BENCH
+from .arms import ARMS_BY_BENCH, arm_applies
 from .common import RESULTS, read_jsonl
+from .data import load_items
 
 TOKEN_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
-# v5 full run: calls per arm (claim check: D0/D1A on 160 items, F arms on the 60 A+B items)
-FULL_ITEMS = {"claimcheck": {"D0": 160, "D1A": 160, "D0F": 60, "D1F": 60}, "cosmopaperqa": 40}
 N_JUDGES = {"cosmopaperqa": 2}
 
 
 def tokens(rec: dict) -> int:
     u = rec.get("usage") or {}
     return sum(int(u.get(k) or 0) for k in TOKEN_KEYS)
+
+
+def full_calls(bench: str) -> dict[str, int]:
+    """Calls per arm of a full run on the current item set, one repetition."""
+    items = load_items(bench)
+    return {arm: sum(arm_applies(arm, it) for it in items) for arm in ARMS_BY_BENCH[bench]}
 
 
 def summarise(records: list[dict]) -> dict:
@@ -61,7 +66,7 @@ def main(argv=None) -> int:
             print(f"  {arm:5s} calls={v['calls']:3d} median_tok={v['median_tokens']:>9,.0f} "
                   f"mean_cost=${v['mean_cost_usd']:.3f} median_s={v['median_duration_ms'] / 1000:.0f}")
         if a.project:
-            p = project(s, FULL_ITEMS[bench])
+            p = project(s, full_calls(bench))
             for arm, v in p.items():
                 grand["cost_usd"] += v["cost_usd"]
                 grand["hours"] += v["hours"]
@@ -73,7 +78,7 @@ def main(argv=None) -> int:
             mean = sum(jc) / len(jc)
             print(f"  judge: {len(jc)} graded, mean ${mean:.3f}")
             if a.project and bench in N_JUDGES:
-                n = FULL_ITEMS[bench] * len(ARMS_BY_BENCH[bench]) * N_JUDGES[bench]
+                n = sum(full_calls(bench).values()) * N_JUDGES[bench]
                 grand["cost_usd"] += mean * n
                 grand["calls"] += n
                 print(f"  judge projected: {n} calls ${mean * n:.0f}")

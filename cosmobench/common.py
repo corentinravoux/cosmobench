@@ -11,15 +11,17 @@ BENCH = Path(__file__).resolve().parent  # the package: l4_gate.py
 # COSMOBENCH_HOME sets their root; the default is the checkout root (editable install).
 ROOT = Path(os.environ.get("COSMOBENCH_HOME") or BENCH.parent).expanduser().resolve()
 DATA = ROOT / "data"
-CLAIMCHECK = DATA / "claimcheck"   # the claim-check item set and its build files
+# A claim-check item set and its build files: data/<set>/. The default is the v5 set (cosmoskill); BENCH_SET names another.
+ITEM_SET = os.environ.get("BENCH_SET") or "claimcheck"
+CLAIMCHECK = DATA / ITEM_SET
 # A run is one set of answers: results/<run>/, with its own plugin pin (pin.json). The default run,
 # "reference", is the v5 run of 2026-11-22; name every other run (BENCH_RUN=opus-1.3, haiku-1.3, ...).
 RUN = os.environ.get("BENCH_RUN") or "reference"
 RESULTS = ROOT / "results" / RUN
 PIN = RESULTS / "pin.json"
 WORKDIR = ROOT / "workdir"
-# the skill repository under test; COSMOSKILL_REPO or --repo override
-DEFAULT_REPO = Path(os.environ.get("COSMOSKILL_REPO") or Path.home() / "Software" / "cosmoskill").expanduser()
+# the skill repository under test (cosmoskill, thcosmoskill); BENCH_REPO or --repo override
+DEFAULT_REPO = Path(os.environ.get("BENCH_REPO") or os.environ.get("COSMOSKILL_REPO") or Path.home() / "Software" / "cosmoskill").expanduser()
 CLAUDE_MODEL = "claude-opus-5-5"
 # answer model; local mode (cosmobench.local): the llm-host recipe name = the llama-server alias
 MODEL = os.environ.get("BENCH_MODEL") or CLAUDE_MODEL

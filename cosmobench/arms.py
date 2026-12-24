@@ -18,9 +18,10 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import plugin as plugins
 from .common import CLAUDE_MODEL, JUDGE2_MODEL, MODEL, WORKDIR
 from .local import LOCAL_BUDGET_USD, is_local, local_env
-from .prompts import SKILLS_SYSTEM_APPEND, fetch_append
+from .prompts import fetch_append, skills_append
 from .sandbox import config_dir, fetch_paper_path
 
 BASE_TOOLS = ["Skill", "Read", "Grep", "Glob"]
@@ -76,7 +77,7 @@ def config_deny_rules(env: dict | None = None) -> list[str]:
 def system_append(arm: Arm, repo: Path) -> str:
     parts = []
     if arm.instructed:
-        parts.append(SKILLS_SYSTEM_APPEND)
+        parts.append(skills_append(plugins.load(repo).prefix))
     if arm.fetch:
         parts.append(fetch_append(str(fetch_paper_path(repo))))
     return " ".join(parts)
@@ -120,7 +121,8 @@ def build_env(base: dict, workdir: Path = WORKDIR) -> dict:
     env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     layer = Path(workdir) / "empty-layer"
     layer.mkdir(parents=True, exist_ok=True)
-    env["COSMOSKILL_HOME"] = str(layer)
+    for var in plugins.LAYER_VARS:
+        env[var] = str(layer)
     return env
 
 

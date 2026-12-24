@@ -71,7 +71,7 @@ def load_items(bench: str, data_dir: Path = DATA, subset: bool = True, built: bo
 
 def _download(repo: str, file: str, dest: Path) -> None:
     url = f"https://huggingface.co/datasets/{repo}/resolve/main/{file}"
-    req = urllib.request.Request(url, headers={"User-Agent": "cosmoskill-bench"})
+    req = urllib.request.Request(url, headers={"User-Agent": "cosmobench"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         dest.write_bytes(resp.read())
 

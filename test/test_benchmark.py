@@ -13,6 +13,8 @@ from collections import Counter
 from pathlib import Path
 from unittest import mock
 
+from stub import stub_checkout
+
 from cosmobench import analyse as av
 from cosmobench import build as bv
 from cosmobench import grade_claims as gc
@@ -236,7 +238,8 @@ class TestAssemble(unittest.TestCase):
         rng = random.Random(3)
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            (d / "plugin" / "skills" / "cosmo-x").mkdir(parents=True)
+            stub_checkout(d)
+            (d / "plugin" / "skills" / "cosmo-x").mkdir()
             (d / "plugin" / "skills" / "cosmo-x" / "SKILL.md").write_text("x\n")
             ver = _synthetic_verified(90, "A", rng) + _synthetic_verified(30, "B", rng)
             from cosmobench.common import write_jsonl

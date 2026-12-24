@@ -1,5 +1,24 @@
 # Changelog
 
+## 5.1.0 — unreleased
+
+The harness runs with either plugin, cosmoskill or thcosmoskill. The v5 item set and the
+stored runs are unchanged: `analyse` and `compare` give the same files byte for byte.
+
+- **`cosmobench/plugin.py`** reads the plugin under test from its checkout: name, hub, prefix
+  of the domain skills, bibliographies (`sources.tsv` or `.txt`, by column name). The commands,
+  the gate, the isolation check, the pin and the item builder use it.
+- Both personal layers (`~/.cosmoskill`, `~/.thcosmoskill`) are hidden and checked for leaks,
+  and the judges are blinded to both names, whichever plugin is tested.
+- Pins and answers record `plugin` and `plugin_commit`; pins with `cosmoskill_commit` are still read.
+- **Item sets:** `BENCH_SET` names the set, `data/<set>/` (default `claimcheck`, the v5 set). The
+  pin records it, and a run refuses the items of another set. `BENCH_REPO` names the checkout
+  (`COSMOSKILL_REPO` still works).
+- **Fixed:** the item builder counted every paper of the plugin's index as covered by the
+  plugin, so K0 and B would have come out empty with cosmoskill 1.3 or later; and it found no
+  bibliography in cosmoskill 1.3.2, whose tables are `.txt`. v5 was built on 1.1.0 and is not affected.
+- `cost --project` counts the calls of the current item set instead of fixed numbers.
+
 ## 5.0.0 — 2026-12-02
 
 The harness of benchmark v5, the only benchmark it runs. Earlier versions (v3, the 1.1.1

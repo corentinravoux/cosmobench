@@ -10,13 +10,27 @@ import unittest
 from pathlib import Path
 
 import pyarrow as pa
+from stub import stub_checkout
 
-from cosmobench import analyse, arms, compare, cost, data, judge, l4_gate, run, sandbox
+from cosmobench import (
+    analyse,
+    arms,
+    compare,
+    cost,
+    data,
+    judge,
+    l4_gate,
+    plugin,
+    run,
+    sandbox,
+)
 from cosmobench import build as bv
 from cosmobench import grade_claims as gc
-from cosmobench.prompts import SKILLS_SYSTEM_APPEND, judge_prompt
+from cosmobench.prompts import judge_prompt, skills_append
 
-REPO = Path("/repo")
+_TMP = tempfile.TemporaryDirectory()
+REPO = stub_checkout(Path(_TMP.name) / "repo")
+TH_REPO = stub_checkout(Path(_TMP.name) / "th", "thcosmoskill", "theoretical-cosmology")
 
 
 def cpqa_table():
@@ -61,9 +75,9 @@ class TestArms(unittest.TestCase):
 
     def test_skills_on_plugin_dir(self):
         c = self.cmd("D1")
-        self.assertEqual(c[c.index("--plugin-dir") + 1], "/repo/plugin")
+        self.assertEqual(c[c.index("--plugin-dir") + 1], f"{REPO}/plugin")
         self.assertEqual(c[c.index("--tools") + 1], "Skill,Read,Grep,Glob")
-        self.assertEqual(c[c.index("--append-system-prompt") + 1], SKILLS_SYSTEM_APPEND)
+        self.assertEqual(c[c.index("--append-system-prompt") + 1], skills_append("cosmo-"))
 
     def test_d1a_has_no_append(self):
         self.assertNotIn("--append-system-prompt", self.cmd("D1A"))
@@ -75,10 +89,10 @@ class TestArms(unittest.TestCase):
             self.assertEqual(c[c.index("--tools") + 1], tools)
             self.assertFalse([x for x in c if x.startswith("Bash(")])  # the gate hook allows, no rule
             app = c[c.index("--append-system-prompt") + 1]
-            self.assertIn("/repo/plugin/skills/observational-cosmology/scripts/fetch_paper.py", app)
+            self.assertIn(f"{REPO}/plugin/skills/observational-cosmology/scripts/fetch_paper.py", app)
             self.assertIn("No other shell command", app)
         self.assertNotIn("--plugin-dir", self.cmd("D0F"))
-        self.assertNotIn(SKILLS_SYSTEM_APPEND, self.cmd("D1F")[self.cmd("D1F").index("--append-system-prompt") + 1])
+        self.assertNotIn(skills_append("cosmo-"), self.cmd("D1F")[self.cmd("D1F").index("--append-system-prompt") + 1])
 
     def test_common_flags_and_config_deny(self):
         for name in arms.ARMS:
@@ -100,8 +114,44 @@ class TestArms(unittest.TestCase):
             self.assertTrue(env["CLAUDE_CONFIG_DIR"].endswith(".claude-alt"))
             self.assertEqual(env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"], "1")
             self.assertEqual(env["COSMOSKILL_HOME"], str(Path(d) / "empty-layer"))
+            self.assertEqual(env["THCOSMOSKILL_HOME"], env["COSMOSKILL_HOME"])
             self.assertTrue(Path(env["COSMOSKILL_HOME"]).is_dir())
             self.assertEqual(arms.build_env({"CLAUDE_CONFIG_DIR": "/x"}, Path(d))["CLAUDE_CONFIG_DIR"], "/x")
+
+
+class TestPlugin(unittest.TestCase):
+    """The harness reads the plugin under test from its checkout."""
+
+    def test_either_suite(self):
+        th = plugin.load(TH_REPO)
+        self.assertEqual((th.name, th.hub, th.prefix), ("thcosmoskill", "theoretical-cosmology", "thcosmo-"))
+        self.assertEqual(plugin.load(REPO).prefix, "cosmo-")
+        app = arms.system_append(arms.ARMS["D1F"], TH_REPO)
+        self.assertIn("/skills/theoretical-cosmology/scripts/fetch_paper.py", app)
+        self.assertIn("thcosmo-* skill", arms.system_append(arms.ARMS["D1"], TH_REPO))
+        with self.assertRaises(SystemExit):
+            plugin.load(Path("/nonexistent"))
+
+    def test_pins_of_both_formats(self):
+        self.assertEqual(plugin.pinned({"cosmoskill_commit": "a"}), ("cosmoskill", "a"))
+        self.assertEqual(plugin.pinned({"plugin": "thcosmoskill", "plugin_commit": "b"}), ("thcosmoskill", "b"))
+
+    def test_uncited_papers_of_the_index_are_not_in_the_plugin(self):
+        """The index of cosmoskill 1.3 lists every astro-ph.CO paper: only lines with places are citations."""
+        with tempfile.TemporaryDirectory() as d:
+            repo = stub_checkout(Path(d), "thcosmoskill", "theoretical-cosmology")
+            cov = repo / "plugin/skills/theoretical-cosmology/references/coverage"
+            cov.mkdir(parents=True)
+            (cov / "21-1.tsv").write_text("id\tfirst_author\tyear\ttitle\tplaces\n"
+                                          "2101.00001\tDoe\t2021\tCited\tthcosmo-x/skill#k\n"
+                                          "2101.00002\tRoe\t2021\tNot cited\t\n")
+            refs = repo / "plugin/skills/thcosmo-x/references"
+            refs.mkdir(parents=True)
+            (refs / "sources.tsv").write_text("key\tid\tversion\tfirst_author\tyear\ttitle\trole\n"
+                                              "doe21\t2101.00001\tv2\tJane Doe\t2021\tCited\tmodel\n")
+            self.assertEqual(bv.plugin_ids(repo), {"2101.00001"})
+            self.assertEqual(bv.sources_index(repo), {"2101.00001": "thcosmo-x"})
+            self.assertIn(("doe", 2021), bv.plugin_citations(repo))
 
 
 class TestGate(unittest.TestCase):
@@ -172,8 +222,7 @@ class TestSandbox(unittest.TestCase):
         if not shutil.which("bwrap"):
             self.skipTest("no bwrap")
         with tempfile.TemporaryDirectory() as d:
-            repo = Path(d) / "repo"
-            (repo / "plugin" / "skills" / "observational-cosmology" / "scripts").mkdir(parents=True)
+            repo = stub_checkout(Path(d) / "repo")
             plugin = str((repo / "plugin").resolve())
             scripts = str((repo / "plugin" / "skills" / "observational-cosmology" / "scripts").resolve())
 
@@ -208,7 +257,7 @@ class TestSandbox(unittest.TestCase):
             sandbox.prepare_workdir(Path(d), REPO)
             st = json.loads((Path(d) / ".claude" / "settings.json").read_text())
             cmd = st["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-            self.assertIn("l4_gate.py /repo/plugin/skills/observational-cosmology/scripts/fetch_paper.py", cmd)
+            self.assertIn(f"l4_gate.py {REPO}/plugin/skills/observational-cosmology/scripts/fetch_paper.py", cmd)
             self.assertTrue((Path(d) / "empty-layer").is_dir())
 
 
@@ -278,7 +327,10 @@ class TestRun(unittest.TestCase):
         self.assertTrue(run.touches_personal_layer("/home/u/.cosmoskill/notes.md", h))
         self.assertTrue(run.touches_personal_layer("/home/u .cosmoskill/**", h))
         self.assertTrue(run.touches_personal_layer("cat ~/.cosmoskill/x", h))
+        self.assertTrue(run.touches_personal_layer("/home/u/.thcosmoskill/notes.md", h))
+        self.assertTrue(run.touches_personal_layer("/home/u .thcosmoskill/**", h))
         self.assertFalse(run.touches_personal_layer("/w/workdir .cosmoskill/**", h))
+        self.assertFalse(run.touches_personal_layer("/w/workdir .thcosmoskill/**", h))
         self.assertFalse(run.touches_personal_layer("/w/workdir/empty-layer/README.md", h))
 
     def test_done_keys_and_stop_after_errors(self):
@@ -308,6 +360,10 @@ class TestRun(unittest.TestCase):
                 run.check_pin(Path(d), cfg)
             cfg.write_text(json.dumps({"cosmoskill_commit": run.repo_commit(Path(d))}))
             self.assertEqual(run.check_pin(Path(d), cfg), run.repo_commit(Path(d)))
+            cfg.write_text(json.dumps({"plugin": "thcosmoskill", "plugin_commit": run.repo_commit(Path(d)),
+                                       "item_set": "another-set"}))
+            with self.assertRaises(SystemExit):   # pinned to another item set
+                run.check_pin(Path(d), cfg)
             tracked = Path(d) / "f.txt"
             tracked.write_text("a")
             subprocess.run(["git", "-C", d, "add", "f.txt"], check=True)
