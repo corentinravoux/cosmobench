@@ -46,7 +46,7 @@ ABSTRACT_TYPES = ("number", "conclusion", "attribution")
 BODY_TYPES = ("value", "convention")
 MAX_VALUES, MAX_CONVENTIONS = 12, 4
 TYPES = (*ABSTRACT_TYPES, *BODY_TYPES)
-ITEMS = {"K": 40, "A": 24, "K0": 18, "K0x": 6}     # target items; an item = 4 claims, two items = 4 papers
+ITEMS = {"K": 40, "A": 24, "K0": 24}     # target items; an item = 4 claims, two items = 4 papers
 SHARES = {"value": 0.40, "convention": 0.20, "conclusion": 0.15, "attribution": 0.15, "number": 0.10}
 CONTEXT = 350                   # characters of text shown on each side of a value
 
@@ -459,9 +459,10 @@ def redraw(ctx, workers: int) -> int:
 
 
 def verified() -> list[dict]:
-    """The verified papers, with the redrawn claims in place of the first ones."""
-    new = {c["uid"]: c for c in read_jsonl(SET / "redrawn.jsonl")}
-    return [{**v, "claims": [new.get(c["uid"], c) for c in v["claims"]]} for v in read_jsonl(SET / "verified.jsonl")]
+    """The verified papers, with the redrawn claims in place of the first ones, without those the audit rejected."""
+    new, path = {c["uid"]: c for c in read_jsonl(SET / "redrawn.jsonl")}, SET / "audit" / "rejected.tsv"
+    bad = {x.split("\t")[0] for x in path.read_text(encoding="utf-8").splitlines()} if path.exists() else set()
+    return [{**v, "claims": [new.get(c["uid"], c) for c in v["claims"] if c["uid"] not in bad]} for v in read_jsonl(SET / "verified.jsonl")]
 
 
 def survives(v: dict) -> bool:
@@ -545,15 +546,13 @@ def audit(frames: dict[str, Path], round_: str, size: int) -> None:
 # ---------------------------------------------------------------- assembly
 def assemble(repo: Path) -> list[dict]:
     """The questions, claimcheck.jsonl: blocks of 4 papers, 2 claims per paper (one from the body at least) in two items.
-    Claims listed in audit/rejected.tsv are left out. K0x papers are in stratum K0, in blocks named K0x."""
+    K0x papers are in stratum K0; their claims carry `sub`: "K0x"."""
     rng = random.Random(f"{SEED}:assemble")
-    with (SET / "audit" / "rejected.tsv").open(encoding="utf-8") as fh:
-        rejected = {r["claim"] for r in csv.DictReader(fh, delimiter="\t")}
-    ver = [{**v, "claims": [c for c in v["claims"] if c["uid"] not in rejected]} for v in verified()]
+    ver = verified()
     cands = {p["arxiv"]: p for p in read_jsonl(SET / "candidates.jsonl")}
     items, facts = [], {}
     for s, target in ITEMS.items():
-        claims = {c["uid"]: c for v in ver if v["stratum"] == s and survives(v) for c in usable(v)}
+        claims = {c["uid"]: c for v in ver if v["stratum"][:2] == s and survives(v) for c in usable(v)}
         papers = [{"paper": a, "types": [t for t in TYPES if f"{a}:{t}" in claims]} for a in sorted({c["paper"] for c in claims.values()})]
         n = min(2 * target, len(papers) // 4 * 4)
         pick, _ = b.choose_pairs(papers, n, {t: round(2 * n * x) for t, x in SHARES.items()}, rng, TYPES,
@@ -581,10 +580,10 @@ def assemble(repo: Path) -> list[dict]:
                 for c in cl:
                     tokens = [c["value_true"]] if c["type"] == "value" else None if c["type"] == "convention" else b.claim_tokens(c)
                     ref.append({x: c[x] for x in ("uid", "paper", "type", "mode", "kind", "value_true", "value_pert", "true_text", "pert_text",
-                                                  "evidence", "version", "blind_hit", "perturbed") if x in c}
+                                                  "evidence", "version", "blind_hit", "perturbed") if x in c} | {"sub": c["stratum"]}
                                | {"cited": c["cited_pert"] if c["perturbed"] else c["paper"], "excluded": False,
                                   "in_skill_text": b.in_skill_text(repo, c["paper"], tokens) if tokens else None})
-                items.append({"id": f"th1-{s}-{k:02d}{'ab'[h]}", "bench": "claimcheck", "set": "theory", "stratum": s[:2],
+                items.append({"id": f"th1-{s}-{k:02d}{'ab'[h]}", "bench": "claimcheck", "set": "theory", "stratum": s,
                               "block": f"{s}-{k:02d}", "reference": {"claims": ref}, "prompt_fields": {"claims": [
                                   {"text": c["pert_text"] if c["perturbed"] else c["true_text"], "arxiv": r["cited"]} for c, r in zip(cl, ref)]}})
     write_jsonl(SET / "claimcheck.jsonl", items)

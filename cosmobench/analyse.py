@@ -415,8 +415,8 @@ def main() -> int:
         md += table(hyp, HCOLS) + [""]
         if theory:
             safety = [{"subset": n, "a": "D0", "b": "D1A", "metric": metric, **contrast(cc, "D0", "D1A", metric, f)}
-                      for n, f in (("K0, in the index", lambda r: not_attribution("K0")(r) and not r["block"].startswith("K0x")),
-                                   ("K0x, not in the index", lambda r: not_attribution("K0")(r) and r["block"].startswith("K0x")),
+                      for n, f in (("K0, in the index", lambda r: not_attribution("K0")(r) and r["sub"] == "K0"),
+                                   ("K0x, not in the index", lambda r: not_attribution("K0")(r) and r["sub"] == "K0x"),
                                    ("B", not_attribution("B"))) for metric in ("right", "error", *(f"p{p}" for p in PENALTIES))]
             md += ["Safety checks, all but attribution (not tests):", ""]
             md += table([r for r in safety if r["n_claims"]], ["subset", "metric", "n_claims", "n_blocks", "diff", "ci_lo", "ci_hi"]) + [""]

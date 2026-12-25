@@ -75,7 +75,7 @@ def grade_record(rec: dict, item: dict) -> list[dict]:
                      "type": t.get("type", "number"), "mode": t.get("mode"), "paper": t.get("paper"),
                      "perturbed": t["perturbed"], "excluded": bool(t.get("excluded")),
                      "in_skill_text": t.get("in_skill_text"), "verdict": v, "outcome": o, "score": SCORE[o],
-                     "states_true": st, "failed": rec.get("status") if failed else ""})
+                     "states_true": st, "failed": rec.get("status") if failed else "", **({"sub": t["sub"]} if "sub" in t else {})})
     return rows
 
 
