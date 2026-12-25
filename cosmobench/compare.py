@@ -52,13 +52,16 @@ def report(specs: list[str], pairs: list[tuple[int, int]], results: Path, withou
         out += [f"## {stratum}", "", "| arm | claims | right | abstain | wrong | "
                 + " | ".join(f"p = {p}" for p in PENALTIES) + " |",
                 "|---|---|---|---|---|" + "---|" * len(PENALTIES)]
-        for s in specs:
+        present = [s for s in specs if any(r["arm"] == s for r in sub)]  # the paper-reading arms skip some strata
+        for s in present:
             m = summary([r for r in sub if r["arm"] == s])
             out.append(f"| {s} | {m['n']} | {m['right']:.2f} | {m['abstain']:.2f} | {m['error']:.2f} | "
                        + " | ".join(f"{m[f'p{p}']:+.2f}" for p in PENALTIES) + " |")
         out.append("")
         for i, j in pairs:
             a, b = specs[i - 1], specs[j - 1]
+            if a not in present or b not in present:
+                continue
             cells = []
             for p in PENALTIES:
                 c = contrast(rows, a, b, f"p{p}", in_(stratum))
