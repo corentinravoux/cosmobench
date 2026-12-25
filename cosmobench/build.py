@@ -1124,18 +1124,18 @@ def fair_quotas(n_papers: int, avail: dict[str, int]) -> dict[str, int]:
     return q
 
 
-def choose_pairs(papers: list[dict], n_papers: int, quota, rng: random.Random):
+def choose_pairs(papers: list[dict], n_papers: int, quota, rng: random.Random, types: tuple = TYPES, allowed=lambda a, b: True):
     """Pick n_papers papers and 2 claim types each so that type t gets quota[t] claims
-    (an int means the same quota for every type). Exact: a small integer programme, with random
+    (an int means the same quota for every type); `allowed` rules out pairs of types. Exact: a small integer programme, with random
     tie-breaking costs so that the choice among feasible selections stays random (seeded).
 
     papers: [{"paper", "types": [verified types]}]. Returns ([(paper, (t1, t2))], deviation), where
     deviation = claims short of quota + 2 per missing paper (0 when the quotas are met exactly)."""
     import numpy as np
     from scipy.optimize import Bounds, LinearConstraint, milp
-    quota = quota if isinstance(quota, dict) else {t: quota for t in TYPES}
-    var = [(k, (a, b)) for k, p in enumerate(papers) for i, a in enumerate(p["types"]) for b in p["types"][i + 1:]]
-    n_x, n_t = len(var), len(TYPES)
+    quota = quota if isinstance(quota, dict) else {t: quota for t in types}
+    var = [(k, (a, b)) for k, p in enumerate(papers) for i, a in enumerate(p["types"]) for b in p["types"][i + 1:] if allowed(a, b)]
+    n_x, n_t = len(var), len(types)
     n_take = min(n_papers, len(papers))
     if not var or n_take == 0:
         return [], sum(quota.values()) + 2 * n_papers
@@ -1146,7 +1146,7 @@ def choose_pairs(papers: list[dict], n_papers: int, quota, rng: random.Random):
     for k in range(len(papers)):                          # a paper is used at most once
         rows.append([1.0 if v[0] == k else 0.0 for v in var] + [0.0] * pad); lo.append(0); hi.append(1)
     rows.append([1.0] * n_x + [0.0] * pad); lo.append(n_take); hi.append(n_take)   # n_take papers
-    for ti, t in enumerate(TYPES):                         # count_t + s_t - o_t = quota_t
+    for ti, t in enumerate(types):                         # count_t + s_t - o_t = quota_t
         r = [1.0 if t in v[1] else 0.0 for v in var] + [0.0] * pad
         r[n_x + ti], r[n_x + n_t + ti] = 1.0, -1.0
         rows.append(r); lo.append(quota.get(t, 0)); hi.append(quota.get(t, 0))
@@ -1161,7 +1161,7 @@ def choose_pairs(papers: list[dict], n_papers: int, quota, rng: random.Random):
         return [], sum(quota.values()) + 2 * n_papers
     out = [(papers[k]["paper"], pair) for (k, pair), x in zip(var, res.x[:n_x]) if x > 0.5]
     got = Counter(t for _, ts in out for t in ts)
-    dev = sum(max(0, quota.get(t, 0) - got[t]) for t in TYPES) + 2 * (n_papers - len(out))
+    dev = sum(max(0, quota.get(t, 0) - got[t]) for t in types) + 2 * (n_papers - len(out))
     return out, dev
 
 

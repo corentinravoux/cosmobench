@@ -68,7 +68,7 @@ def grade_record(rec: dict, item: dict) -> list[dict]:
     rows = []
     for k, (t, (v, rest)) in enumerate(zip(truth, lines)):
         o = outcome(v, t["perturbed"])
-        st = (states_value(rest, t["value_true"]) if t.get("type", "number") == "number" and t["perturbed"]
+        st = (states_value(rest, t["value_true"]) if t.get("type", "number") in ("number", "value") and t["perturbed"]
               and v == "wrong" else None)
         rows.append({"item_id": rec["item_id"], "arm": rec["arm"], "rep": rec["rep"], "claim": k + 1,
                      "stratum": item["stratum"], "block": item.get("block", item["id"]),

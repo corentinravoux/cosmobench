@@ -83,7 +83,10 @@ def claims_block(claims: list[dict]) -> str:
 
 def answer_prompt(item: dict) -> str:
     if item["bench"] == "claimcheck":
-        return CC_PROMPT.format(claims=claims_block(item["prompt_fields"]["claims"]))
+        prompt = CC_PROMPT
+        if item.get("set") == "theory":     # these items also hold convention claims
+            prompt = prompt.replace("the data set or method it names", "the data set, method or convention it names")
+        return prompt.format(claims=claims_block(item["prompt_fields"]["claims"]))
     return QA_PROMPT.format(question=item["prompt_fields"]["question"])
 
 

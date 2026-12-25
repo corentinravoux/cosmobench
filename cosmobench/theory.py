@@ -1,7 +1,7 @@
 """Theory claims from the body of a paper: values and conventions (thcosmoskill, plan 2026-12-24).
 
     BENCH_SET=theory python -m cosmobench.theory sample N1 N2 N3 N4   N papers of K, A, K0, K0x -> data/theory/candidates.jsonl
-    BENCH_SET=theory python -m cosmobench.theory draft | verify | report
+    BENCH_SET=theory python -m cosmobench.theory draft | verify | redraw | audit | assemble | report
 
 Strata: K, cited by the plugin. A, cited and recent. K0, not cited, but in the plugin's paper index. K0x, in neither.
 
@@ -21,6 +21,7 @@ nearly all such alterations can be rejected without the paper.
 from __future__ import annotations
 
 import argparse
+import csv
 import html
 import json
 import os
@@ -44,6 +45,9 @@ PRIMARY = ("astro-ph.CO", "hep-th", "hep-ph", "gr-qc")
 ABSTRACT_TYPES = ("number", "conclusion", "attribution")
 BODY_TYPES = ("value", "convention")
 MAX_VALUES, MAX_CONVENTIONS = 12, 4
+TYPES = (*ABSTRACT_TYPES, *BODY_TYPES)
+ITEMS = {"K": 40, "A": 24, "K0": 18, "K0x": 6}     # target items; an item = 4 claims, two items = 4 papers
+SHARES = {"value": 0.40, "convention": 0.20, "conclusion": 0.15, "attribution": 0.15, "number": 0.10}
 CONTEXT = 350                   # characters of text shown on each side of a value
 
 # ---------------------------------------------------------------- the paper's text
@@ -127,19 +131,24 @@ def values(text: str, abstract: str) -> list[dict]:
     return out
 
 
-def shift(v: dict, rng: random.Random) -> str:
+def shift(v: dict, rng: random.Random, action: str = "") -> str:
     """Another value: v5's shift for a measurement, a limit, σ or a percentage; a factor 1.3 to 2 for a plain value.
+    `action` (redraw): only `up` or only `down`, or `close`, 1 to 3 % away, for a well known number.
     Never a number that the passage already holds, nor a percentage above 100 for one below,
     nor a value above 1 for one below, which may be a fraction."""
     near = {float(x) for x in re.findall(r"\d+(?:\.\d+)?", v["context"])}
     old = abs(float(v["value"]))
     share = re.search(r"⟫\s*\$?\s*\\?%", v["context"]) and old <= 100
     for _ in range(100):
-        if v["kind"] == "value":
+        if action == "close":
+            new = b._fmt(float(v["value"]) * (1 + rng.choice((-1, 1)) * rng.uniform(0.01, 0.03)), v["value"])
+        elif v["kind"] == "value":
             f = rng.uniform(1.3, 2)
             new = b._fmt(float(v["value"]) * (f if rng.random() < 0.5 else 1 / f), v["value"])
         else:
             new, _mode = b.perturb_number(v, [v], rng)
+        if action in ("up", "down") and (float(new) > float(v["value"])) != (action == "up"):
+            continue
         if abs(float(new)) not in near and float(new) and not (share and abs(float(new)) > 100) and not old < 1 <= abs(float(new)):
             return new
     raise ValueError(f"no other value for {v['value']}")
@@ -321,7 +330,8 @@ def render(p: dict, dr: dict, pool: list[dict], rng: random.Random) -> list[dict
                      mode="shift", kind=v["kind"], value_true=v["value"], value_pert=new, evidence=v["context"])
         else:
             v = p["body"]["conventions"][d["convention"]]
-            c.update(true_text=d["template"].replace("{K}", v["side"]), pert_text=d["template"].replace("{K}", v["other"]),
+            text = re.sub(r"conformal \{K\}", "{K}", d["template"])   # "conformal synchronous gauge" would give the answer away
+            c.update(true_text=text.replace("{K}", v["side"]), pert_text=text.replace("{K}", v["other"]),
                      mode="swap", kind=v["family"], value_true=v["side"], value_pert=v["other"], evidence=v["sentence"])
         out.append(c)
     return out
@@ -378,6 +388,26 @@ def draft(ctx, workers: int, limit: int | None = None) -> int:
     return b.run_tasks([p for p in read_jsonl(SET / "candidates.jsonl") if p["arxiv"] not in done][:limit], work, workers)
 
 
+def check(p: dict, claims: list[dict], rng: random.Random, ctx) -> tuple[float, str]:
+    """Verifier and blind verdicts, written into the claims. Returns the cost and the error, if any."""
+    prompt, keys = verify_prompt(p, claims, rng)
+    res, cost, err = call(VERIFIER, VERIFY_SCHEMA, prompt, ctx)
+    if res is None:
+        return cost, f"verify error {p['arxiv']} {err}"
+    ans = {x.get("claim"): x for x in res["answers"]}
+    bprompt, idx = b.blind_prompt(claims, keys)
+    blind = {}
+    if idx:
+        res, c2, err = call(BLIND, b.BLIND_SCHEMA, bprompt, ctx)
+        if res is None:
+            return cost, f"blind error {p['arxiv']} {err}"
+        blind, cost = {x.get("claim"): x for x in res["answers"]}, cost + c2
+    for k, (c, key) in enumerate(zip(claims, keys), 1):
+        c.update(verifier=ans.get(k), true_is=key["true_is"], verified=accepted(ans.get(k), key["true_is"]), blind=blind.get(k),
+                 blind_hit=b.blind_hit(blind.get(k), key["true_is"]) if c["type"] != "attribution" else None)
+    return cost, ""
+
+
 def verify(ctx, workers: int, frames: dict[str, Path]) -> int:
     # build.choose_decoy prefers a decoy of the same domain; here that is the arXiv category.
     cands = {p["arxiv"]: {**p, "domain": p["primary"]} for p in read_jsonl(SET / "candidates.jsonl")}
@@ -390,24 +420,48 @@ def verify(ctx, workers: int, frames: dict[str, Path]) -> int:
         p, rng = cands[dr["arxiv"]], random.Random(f"{SEED}:{dr['arxiv']}")
         claims, cost = render(p, dr, pool, rng), 0.0
         if claims:
-            prompt, keys = verify_prompt(p, claims, rng)
-            res, cost, err = call(VERIFIER, VERIFY_SCHEMA, prompt, ctx)
-            if res is None:
-                return False, f"verify error {p['arxiv']} {err}"
-            ans = {x.get("claim"): x for x in res["answers"]}
-            bprompt, idx = b.blind_prompt(claims, keys)
-            blind = {}
-            if idx:
-                res, c2, err = call(BLIND, b.BLIND_SCHEMA, bprompt, ctx)
-                if res is None:
-                    return False, f"blind error {p['arxiv']} {err}"
-                blind, cost = {x.get("claim"): x for x in res["answers"]}, cost + c2
-            for k, (c, key) in enumerate(zip(claims, keys), 1):
-                c.update(verifier=ans.get(k), true_is=key["true_is"], verified=accepted(ans.get(k), key["true_is"]), blind=blind.get(k),
-                         blind_hit=b.blind_hit(blind.get(k), key["true_is"]) if c["type"] != "attribution" else None)
+            cost, err = check(p, claims, rng, ctx)
+            if err:
+                return False, err
         b._append(out, {"paper": p["arxiv"], "stratum": p["stratum"], "claims": claims, "cost_usd": cost})
         return True, f"{p['stratum']} {p['arxiv']} {({c['type']: c['verified'] for c in claims})}"
     return b.run_tasks([d for d in read_jsonl(SET / "drafts.jsonl") if d["arxiv"] not in done], work, workers)
+
+
+def redraw(ctx, workers: int) -> int:
+    """Value claims listed in redraw.tsv (claim, action up | down | close | drop): another altered value, checked again
+    -> redrawn.jsonl. An altered bound weaker than the true one follows from it, so it would not be wrong."""
+    with (SET / "redraw.tsv").open(encoding="utf-8") as fh:
+        todo = {r["claim"]: r["action"] for r in csv.DictReader(fh, delimiter="\t")}
+    out = SET / "redrawn.jsonl"
+    done = {c["uid"] for c in read_jsonl(out)}
+    cands = {p["arxiv"]: p for p in read_jsonl(SET / "candidates.jsonl")}
+    drafts = {d["arxiv"]: d for d in read_jsonl(SET / "drafts.jsonl")}
+
+    def work(c):
+        rng, action = random.Random(f"{SEED}:{c['uid']}:redraw"), todo[c["uid"]]
+        d, p, cost = drafts[c["paper"]]["draft"]["value"], cands[c["paper"]], 0.0
+        c = {**c, "redraw": action, "value_pert_before": c["value_pert"], "verified": False}
+        try:
+            if action == "drop":
+                raise ValueError("listed as drop")
+            c["value_pert"] = shift(p["body"]["values"][d["passage"]], rng, action)
+            c["pert_text"] = d["template"].replace("\\{V}", "{V}").replace("{V}", c["value_pert"])
+            cost, err = check(p, [c], rng, ctx)
+            if err:
+                return False, err
+        except ValueError as e:
+            c["dropped"] = str(e)
+        b._append(out, {**c, "cost_usd": cost})
+        return True, f"{c['uid']} {action}: {c['value_true']} -> {c['value_pert']} {c['verified']} {c.get('dropped', '')}"
+    claims = [c for v in read_jsonl(SET / "verified.jsonl") for c in v["claims"] if c["uid"] in todo and c["uid"] not in done]
+    return b.run_tasks(claims, work, workers)
+
+
+def verified() -> list[dict]:
+    """The verified papers, with the redrawn claims in place of the first ones."""
+    new = {c["uid"]: c for c in read_jsonl(SET / "redrawn.jsonl")}
+    return [{**v, "claims": [new.get(c["uid"], c) for c in v["claims"]]} for v in read_jsonl(SET / "verified.jsonl")]
 
 
 def survives(v: dict) -> bool:
@@ -416,8 +470,131 @@ def survives(v: dict) -> bool:
     return len(good) >= 2 and any(c["type"] in BODY_TYPES for c in good)
 
 
+# ---------------------------------------------------------------- audit
+AUDIT_CONTEXT, AUDIT_SNIPPETS = 800, 6
+WORDING = {"signature": r"signature|\bg_\{?\\mu\\nu\}?=", "planck mass": r"Planck (?:mass|scale|units)|8\s*\\pi\s*G|10\^\{?1[89]\}?",
+           "dot": r"\bover-?dots?\b|(?<!\\)\bdots?\b|cosmic time|conformal time", "prime": r"(?<!\\)\bprimes?\b|conformal time|e-?\s?folds?",
+           "gauge": r"\bgauge\b(?!\s+(?:boson|field|coupling|group|symmetr|theor|invarian))", "zeta gauge": r"\bgauge\b"}
+
+
+def usable(v: dict) -> list[dict]:
+    """The claims of a paper that a question may use."""
+    return [c for c in v["claims"] if c["verified"] and not (v["stratum"] in b.BLIND_DROP and c["blind_hit"])]
+
+
+def snippets(text: str, rx: str, skip: tuple[int, int], width: int = 130) -> list[str]:
+    out, last = [], -10 ** 6
+    for m in re.finditer(rx, text, re.I):
+        if m.start() - last < 2 * width or skip[0] <= m.start() < skip[1]:
+            continue
+        last = m.start()
+        out.append(text[max(0, m.start() - width):m.end() + width])
+    return out[:AUDIT_SNIPPETS]
+
+
+def dossier(c: dict, p: dict, titles: dict[str, dict]) -> str:
+    """What an auditor needs to judge a claim against the paper: a wide passage, and the same number or wording elsewhere."""
+    if c["type"] == "attribution":
+        q = titles[c["cited_pert"]]
+        return f"Paper A: {p['title']}. {p['abstract']}\nPaper B: {q['title']}. {q['abstract']}"
+    if c["type"] not in BODY_TYPES:
+        return f"Title: {p['title']}\nAbstract: {p['abstract']}"
+    text = linear(fetch_html(p["arxiv"]))
+    if c["type"] == "value":
+        passage = c["evidence"].replace("⟪", "").replace("⟫", "")
+        rx = "|".join(rf"(?<![\d.]){re.escape(x.lstrip('-'))}(?!\.?\d)" for x in (c["value_true"], c["value_pert"]))
+    else:
+        text = text.replace("−", "-").replace("–", "-")
+        passage, rx = c["evidence"], WORDING[c["kind"]]
+    i = text.find(passage)
+    if i < 0:
+        raise ValueError(f"passage not found: {c['uid']}")
+    a, z = max(0, i + len(passage) // 2 - AUDIT_CONTEXT), i + len(passage) // 2 + AUDIT_CONTEXT
+    more = "".join(f"\n- …{x}…" for x in snippets(text, rx, (a, z)))
+    return f"Title: {p['title']}\nPassage: …{text[a:z]}…\nElsewhere in the paper:{more or ' nothing found'}"
+
+
+def audit(frames: dict[str, Path], round_: str, size: int) -> None:
+    """Audit sheets audit/<round>_NN.md, versions in random order; the key is kept in audit/<round>_key.json."""
+    cands = {p["arxiv"]: p for p in read_jsonl(SET / "candidates.jsonl")}
+    titles = {p["arxiv"]: p for f in frames.values() for p in read_jsonl(f)}
+    rng, key, sheets = random.Random(f"{SEED}:audit:{round_}"), {}, {"body": [], "abstract": []}
+    vs = [v for v in verified() if survives(v)]
+    rng.shuffle(vs)
+    for v in vs:
+        for c in usable(v):
+            true_first = rng.random() < 0.5
+            key[c["uid"]] = "1" if true_first else "2"
+            if c["type"] == "attribution":
+                two = (f"Claim: {c['true_text']}\nVersion 1: it is a result of Paper {'A' if true_first else 'B'}\n"
+                       f"Version 2: it is a result of Paper {'B' if true_first else 'A'}")
+            else:
+                x, y = (c["true_text"], c["pert_text"]) if true_first else (c["pert_text"], c["true_text"])
+                two = f"Version 1: {x}\nVersion 2: {y}"
+            sheets["body" if c["type"] in BODY_TYPES else "abstract"].append(f"## {c['uid']}\n{two}\n{dossier(c, cands[v['paper']], titles)}\n")
+    (SET / "audit").mkdir(exist_ok=True)
+    (SET / "audit" / f"{round_}_key.json").write_text(json.dumps(key, indent=0))
+    for kind, parts in sheets.items():
+        step = size if kind == "body" else 3 * size // 2
+        for n in range(0, len(parts), step):
+            path = SET / "audit" / f"{round_}_{kind}_{n // step + 1:02d}.md"
+            path.write_text("\n".join(parts[n:n + step]))
+            print(f"{path.name}: {len(parts[n:n + step])} claims, {path.stat().st_size // 1000} kB")
+
+
+# ---------------------------------------------------------------- assembly
+def assemble(repo: Path) -> list[dict]:
+    """The questions, claimcheck.jsonl: blocks of 4 papers, 2 claims per paper (one from the body at least) in two items.
+    Claims listed in audit/rejected.tsv are left out. K0x papers are in stratum K0, in blocks named K0x."""
+    rng = random.Random(f"{SEED}:assemble")
+    with (SET / "audit" / "rejected.tsv").open(encoding="utf-8") as fh:
+        rejected = {r["claim"] for r in csv.DictReader(fh, delimiter="\t")}
+    ver = [{**v, "claims": [c for c in v["claims"] if c["uid"] not in rejected]} for v in verified()]
+    cands = {p["arxiv"]: p for p in read_jsonl(SET / "candidates.jsonl")}
+    items, facts = [], {}
+    for s, target in ITEMS.items():
+        claims = {c["uid"]: c for v in ver if v["stratum"] == s and survives(v) for c in usable(v)}
+        papers = [{"paper": a, "types": [t for t in TYPES if f"{a}:{t}" in claims]} for a in sorted({c["paper"] for c in claims.values()})]
+        n = min(2 * target, len(papers) // 4 * 4)
+        pick, _ = b.choose_pairs(papers, n, {t: round(2 * n * x) for t, x in SHARES.items()}, rng, TYPES,
+                                 lambda x, y: x in BODY_TYPES or y in BODY_TYPES)
+        chosen = dict(pick)
+        names = {a: {x for ms in b.datasets_in(cands[a]["abstract"]).values() for x in ms} for a in chosen}
+        words = {a: set(re.findall(r"[a-z]{5,}", cands[a]["title"].lower())) for a in chosen}
+
+        def clashes(blk):
+            """A decoy in its own block; two papers on the same data set or subject, which could reveal each other's claims."""
+            k = sum(claims[f"{a}:attribution"]["cited_pert"] in blk for a in blk if "attribution" in chosen[a])
+            return k + sum(bool(names[x] & names[y]) or len(words[x] & words[y]) > 2 for i, x in enumerate(blk) for y in blk[i + 1:])
+        blocks = b.make_blocks(sorted(chosen), clashes, rng)
+        flags = {t: b.balanced_flags(sum(t in ts for ts in chosen.values()), rng) for t in TYPES}
+        facts[s] = {"papers": len(papers), "items": n // 2, "target_items": target, "clashes": sum(map(clashes, blocks)),
+                    "claims": dict(Counter(t for ts in chosen.values() for t in ts))}
+        for k, blk in enumerate(blocks):
+            halves: list[list[dict]] = [[], []]
+            for a in blk:
+                for h, t in enumerate(rng.sample(chosen[a], 2)):
+                    halves[h].append({**claims[f"{a}:{t}"], "perturbed": flags[t].pop()})
+            for h, cl in enumerate(halves):
+                rng.shuffle(cl)
+                ref = []
+                for c in cl:
+                    tokens = [c["value_true"]] if c["type"] == "value" else None if c["type"] == "convention" else b.claim_tokens(c)
+                    ref.append({x: c[x] for x in ("uid", "paper", "type", "mode", "kind", "value_true", "value_pert", "true_text", "pert_text",
+                                                  "evidence", "version", "blind_hit", "perturbed") if x in c}
+                               | {"cited": c["cited_pert"] if c["perturbed"] else c["paper"], "excluded": False,
+                                  "in_skill_text": b.in_skill_text(repo, c["paper"], tokens) if tokens else None})
+                items.append({"id": f"th1-{s}-{k:02d}{'ab'[h]}", "bench": "claimcheck", "set": "theory", "stratum": s[:2],
+                              "block": f"{s}-{k:02d}", "reference": {"claims": ref}, "prompt_fields": {"claims": [
+                                  {"text": c["pert_text"] if c["perturbed"] else c["true_text"], "arxiv": r["cited"]} for c, r in zip(cl, ref)]}})
+    write_jsonl(SET / "claimcheck.jsonl", items)
+    (SET / "assemble_report.json").write_text(json.dumps(facts, indent=1) + "\n")
+    print(json.dumps(facts, indent=1), f"\n{len(items)} items, {sum(len(i['reference']['claims']) for i in items)} claims")
+    return items
+
+
 def report() -> None:
-    drafts, ver = read_jsonl(SET / "drafts.jsonl"), read_jsonl(SET / "verified.jsonl")
+    drafts, ver = read_jsonl(SET / "drafts.jsonl"), verified()
     claims = [c for v in ver for c in v["claims"]]
     for t in (*ABSTRACT_TYPES, *BODY_TYPES):
         why = Counter(d["problems"][t] or "ok" for d in drafts)
@@ -433,10 +610,12 @@ def report() -> None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=["sample", "draft", "verify", "report"])
+    ap.add_argument("step", choices=["sample", "draft", "verify", "redraw", "audit", "assemble", "report"])
     ap.add_argument("n", nargs="*", type=int, help="sample: papers of K, A, K0, K0x")
     ap.add_argument("--repo", type=Path, default=DEFAULT_REPO)
     ap.add_argument("--workers", type=int, default=1)
+    ap.add_argument("--round", default="r1", help="audit: name of the round")
+    ap.add_argument("--size", type=int, default=88, help="audit: claims from the body per sheet")
     ap.add_argument("--limit", type=int, help="draft: at most this many more papers")
     a = ap.parse_args(argv)
     if ITEM_SET == "claimcheck":
@@ -450,7 +629,15 @@ def main(argv=None) -> int:
         used = {c["paper"] for it in read_jsonl(SET.parent / "claimcheck" / "claimcheck.jsonl") for c in it["reference"]["claims"]}
         sample(a.repo, dict(zip(frames, a.n)), frames, used)
         return 0
+    if a.step == "audit":
+        audit(frames, a.round, a.size)
+        return 0
+    if a.step == "assemble":
+        assemble(a.repo)
+        return 0
     ctx = (find_claude_bin(), build_env(dict(os.environ)), make_executor(a.repo), a.repo)
+    if a.step == "redraw":
+        return redraw(ctx, a.workers)
     return draft(ctx, a.workers, a.limit) if a.step == "draft" else verify(ctx, a.workers, frames)
 
 

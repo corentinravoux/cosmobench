@@ -10,7 +10,7 @@ Each spec is `<run>:<arm>`, read from results/<run>/claimcheck/grades.jsonl (wri
 left out. Each table gives right, abstain and wrong rates and the score at p = 1, 3 and 9.
 `--contrast i:j` (1-based) adds the paired difference spec j − spec i on the claims both
 answered, with the 95 % interval of cosmobench.analyse (blocks of items, t interval);
-without it, every spec is compared with the first.
+without it, every spec is compared with the first. `--without attribution` leaves a claim type out.
 """
 from __future__ import annotations
 
@@ -41,9 +41,10 @@ def summary(rows: list[dict]) -> dict:
             **{f"p{p}": right - p * error for p in PENALTIES}}
 
 
-def report(specs: list[str], pairs: list[tuple[int, int]], results: Path) -> str:
-    rows = [r for s in specs for r in load(s, results)]
-    out = [f"Claim check, scored right − p·wrong (abstain 0). Runs: {', '.join(specs)}.", ""]
+def report(specs: list[str], pairs: list[tuple[int, int]], results: Path, without: tuple = ()) -> str:
+    rows = [r for s in specs for r in load(s, results) if r.get("type") not in without]
+    out = [f"Claim check, scored right − p·wrong (abstain 0). Runs: {', '.join(specs)}."
+           + (f" Without {', '.join(without)} claims." if without else ""), ""]
     for stratum in STRATA:
         sub = [r for r in rows if r["stratum"] == stratum]
         if not sub:
@@ -71,11 +72,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("specs", nargs="+", help="<run>:<arm>, e.g. reference:D0")
     ap.add_argument("--contrast", action="append", default=[], help="i:j, 1-based: spec j − spec i")
+    ap.add_argument("--without", action="append", default=[], help="claim type to leave out, e.g. attribution")
     ap.add_argument("--out", type=Path, help="also write the tables to this file")
     ap.add_argument("--results", type=Path, default=ROOT / "results")
     a = ap.parse_args(argv)
     pairs = [tuple(int(x) for x in c.split(":")) for c in a.contrast] or [(1, k) for k in range(2, len(a.specs) + 1)]
-    text = report(a.specs, pairs, a.results)
+    text = report(a.specs, pairs, a.results, tuple(a.without))
     print(text)
     if a.out:
         a.out.write_text(text + "\n")

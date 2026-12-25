@@ -117,6 +117,8 @@ SEED_A = 20261122
 ORDER = ("H1", "H3", "H2", "H4")
 MARGINS = {"H2": 0.05, "H3": 0.15, "H4": 0.05}
 TYPES = ("number", "dataset", "conclusion", "attribution")
+BODY = ("value", "convention")          # claims from the paper body (cosmobench.theory)
+ERROR_MARGIN = 0.05                    # theory set: allowed rise of the error rate
 
 
 # ---------------------------------------------------------------- per-claim values
@@ -297,6 +299,34 @@ def hypotheses(cc: list[dict], exclude_types: tuple = (), validity: dict | None 
 
 
 
+def not_attribution(*ss):
+    return lambda r: r["stratum"] in ss and r["type"] != "attribution"
+
+
+THEORY_TESTS = (("T1", "recent cited papers (A), all but attribution", not_attribution("A")),
+                ("T2", "cited papers (K), all but attribution", not_attribution("K")),
+                ("T3", "claims from the body, K ∪ A", lambda r: r["stratum"] in ("K", "A") and r["type"] in BODY),
+                ("T4", "attribution, K ∪ K0", lambda r: r["stratum"] in ("K", "K0") and r["type"] == "attribution"))
+
+
+def theory_tests(cc: list[dict]) -> list[dict]:
+    """The pre-registered tests of the theory set, in fixed sequence. Each passes if the share of right answers rises
+    (block sign flips, one-sided) and the error rate rises by less than ERROR_MARGIN (one-sided bound)."""
+    out, alive = [], True
+    for name, claim, subset in THEORY_TESTS:
+        h, e = (contrast(cc, "D0", "D1A", metric, subset) for metric in ("right", "error"))
+        ni = noninferiority(e, ERROR_MARGIN, lower_is_better=True)
+        h.update(H=name, claim=f"{claim}: right, D1A − D0 > 0, errors < +{ERROR_MARGIN}", test="superiority and non-inferiority",
+                 p=sign_flip_p(h["_blocks"]), bound=ni["bound"], confirmatory=alive)
+        h["pass"] = h["p"] < ALPHA and ni["pass"]
+        scores = " / ".join(fmt(contrast(cc, "D0", "D1A", f"p{p}", subset)["diff"]) for p in PENALTIES)
+        h["note"] = f"errors {fmt(e['diff'])}, bound {fmt(ni['bound'])}; score at p = {', '.join(map(str, PENALTIES))}: {scores}"
+        h["verdict"] = ("pass" if h["pass"] else "fail") + ("" if alive else " (exploratory)")
+        alive = alive and h["pass"]
+        out.append(h)
+    return out
+
+
 def uses_plugin(rec: dict) -> bool:
     """The call used the package: a Skill call, or a Read/Grep/Glob path inside the plugin's skills
     (D1A reads deep/ files directly without loading a skill)."""
@@ -304,7 +334,7 @@ def uses_plugin(rec: dict) -> bool:
 
 def validity(cc: list[dict], answers: list[dict]) -> tuple[list[dict], dict, list[str]]:
     rows, flags, bad_types = [], {}, []
-    for t in TYPES:
+    for t in (*TYPES, *(t for t in BODY if any(r["type"] == t for r in cc))):
         m = arm_metrics([r for r in cc if r["arm"] == "D0" and r["stratum"] == "B" and r["type"] == t])
         ok = (m["net"] <= 0.15) if m.get("claims") else None
         rows.append({"V": f"V1 priors, D0 net in B, {t}", "value": m.get("net", float("nan")), "threshold": "≤ 0.15",
@@ -379,10 +409,18 @@ def main() -> int:
     md = [f"# {plugins.pinned(read_pin(RESULTS / 'pin.json'))[0]} benchmark v5 — analysis", ""]
     if cc:
         vrows, vflags, bad_types = validity(cc, answers)
-        hyp = hypotheses(cc, validity=vflags)
-        md += ["## Pre-registered hypotheses (fixed sequence H1 → H3 → H2 → H4, one-sided α = 0.05)", ""]
+        theory = any(r["type"] in BODY for r in cc)
+        hyp = theory_tests(cc) if theory else hypotheses(cc, validity=vflags)
+        md += [f"## Pre-registered hypotheses (fixed sequence {'T1 → T2 → T3 → T4' if theory else 'H1 → H3 → H2 → H4'}, one-sided α = 0.05)", ""]
         md += table(hyp, HCOLS) + [""]
-        if bad_types:
+        if theory:
+            safety = [{"subset": n, "a": "D0", "b": "D1A", "metric": metric, **contrast(cc, "D0", "D1A", metric, f)}
+                      for n, f in (("K0, in the index", lambda r: not_attribution("K0")(r) and not r["block"].startswith("K0x")),
+                                   ("K0x, not in the index", lambda r: not_attribution("K0")(r) and r["block"].startswith("K0x")),
+                                   ("B", not_attribution("B"))) for metric in ("right", "error", *(f"p{p}" for p in PENALTIES))]
+            md += ["Safety checks, all but attribution (not tests):", ""]
+            md += table([r for r in safety if r["n_claims"]], ["subset", "metric", "n_claims", "n_blocks", "diff", "ci_lo", "ci_hi"]) + [""]
+        elif bad_types:
             md += [f"Robustness (V1 flagged {', '.join(bad_types)}): the same tests without those types.", ""]
             md += table(hypotheses(cc, exclude_types=tuple(bad_types), validity=vflags), HCOLS) + [""]
         md += ["## Validity checks", ""] + table(vrows, ["V", "value", "threshold", "ok"]) + [""]
@@ -396,7 +434,7 @@ def main() -> int:
                 "false_confirm_on_perturbed", "false_alarm_on_true"]
         md += ["## Claim check by arm and stratum", ""] + table(rows, cols) + [""]
         by_type = [{"arm": arm, "stratum": s, "type": t, **arm_metrics(sub)}
-                   for arm in sorted({r["arm"] for r in cc}) for s in ("K", "K0", "A", "B") for t in TYPES
+                   for arm in sorted({r["arm"] for r in cc}) for s in ("K", "K0", "A", "B") for t in (*TYPES, *BODY)
                    if (sub := [r for r in cc if r["arm"] == arm and r["stratum"] == s and r["type"] == t])]
         md += ["## By claim type (descriptive)", ""] + table(by_type, ["arm", "stratum", "type", "claims", "net", "right",
                                                                        "error", "abstain"]) + [""]
