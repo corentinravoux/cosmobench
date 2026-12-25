@@ -1,7 +1,9 @@
 """Theory claims from the body of a paper: values and conventions (thcosmoskill, plan 2026-12-24).
 
-    BENCH_SET=theory python -m cosmobench.theory sample N1 N2 N3   N papers of K, A, K0 -> data/theory/candidates.jsonl
+    BENCH_SET=theory python -m cosmobench.theory sample N1 N2 N3 N4   N papers of K, A, K0, K0x -> data/theory/candidates.jsonl
     BENCH_SET=theory python -m cosmobench.theory draft | verify | report
+
+Strata: K, cited by the plugin. A, cited and recent. K0, not cited, but in the plugin's paper index. K0x, in neither.
 
 The abstract types (number, conclusion, attribution) are those of cosmobench.build. Two types come
 from the paper's arXiv HTML:
@@ -432,7 +434,7 @@ def report() -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("step", choices=["sample", "draft", "verify", "report"])
-    ap.add_argument("n", nargs="*", type=int, help="sample: papers of K, A, K0")
+    ap.add_argument("n", nargs="*", type=int, help="sample: papers of K, A, K0, K0x")
     ap.add_argument("--repo", type=Path, default=DEFAULT_REPO)
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--limit", type=int, help="draft: at most this many more papers")
@@ -443,7 +445,7 @@ def main(argv=None) -> int:
         report()
         return 0
     check_pin(a.repo, SET / "pin.json")
-    frames = {s: SET / "frames" / f"{s}.jsonl" for s in ("K", "A", "K0")}
+    frames = {s: SET / "frames" / f"{s}.jsonl" for s in ("K", "A", "K0", "K0x")}
     if a.step == "sample":
         used = {c["paper"] for it in read_jsonl(SET.parent / "claimcheck" / "claimcheck.jsonl") for c in it["reference"]["claims"]}
         sample(a.repo, dict(zip(frames, a.n)), frames, used)
