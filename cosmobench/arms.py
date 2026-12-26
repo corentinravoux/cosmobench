@@ -46,6 +46,7 @@ ARMS = {
     "D1": Arm("D1", skills=True, instructed=True),
     "D0F": Arm("D0F", skills=False, fetch=True, agent_tools=True),
     "D1F": Arm("D1F", skills=True, fetch=True),
+    "D1FI": Arm("D1FI", skills=True, instructed=True, fetch=True),   # review set: separates "not opened" from "no help"
 }
 AGENT_TOOLS = ["Read", "Grep", "Glob"]
 JUDGE = Arm("judge", skills=False, model=CLAUDE_MODEL)  # judges stay Claude in local mode
@@ -60,7 +61,7 @@ ARMS_BY_BENCH = {
     "cosmopaperqa": ["D0", "D1A"],
 }
 # Arms restricted to some strata (v5: the F arms run where L4 is the only way to the paper).
-ARM_STRATA = {"D0F": {"A", "B"}, "D1F": {"A", "B"}}
+ARM_STRATA = {"D0F": {"A", "B", "R"}, "D1F": {"A", "B", "R"}, "D1FI": {"R"}}
 
 
 def arm_applies(arm: str, item: dict) -> bool:

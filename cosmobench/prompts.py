@@ -45,6 +45,15 @@ or `N: cannot verify — <why>` when you cannot tell.
 
 {claims}"""
 
+REVIEW_PROMPT = """You are the referee of a text on theoretical cosmology. Below are the consecutive sentences of one passage, numbered. For each sentence, decide whether what it states is right: the physics, the equations with their signs and factors in the conventions that the passage declares, the conditions under which a result is said to hold, and whether the statement still stands in the literature. The passage may hold no error, one, or several.
+
+Reply with one line per sentence and nothing else, in this form:
+1: correct
+2: wrong — <what is wrong and what the right statement is, in at most two sentences>
+or `N: cannot verify — <why>` when you cannot tell.
+
+{sentences}"""
+
 JUDGE_PROMPT = """You grade an answer to a question about cosmology research. Compare the candidate with the reference answer and, when given, the key passage.
 
 Grades:
@@ -83,6 +92,8 @@ def claims_block(claims: list[dict]) -> str:
 
 def answer_prompt(item: dict) -> str:
     if item["bench"] == "claimcheck":
+        if item.get("set") == "review":
+            return REVIEW_PROMPT.format(sentences="\n".join(f"{k}. {c['text']}" for k, c in enumerate(item["prompt_fields"]["claims"], 1)))
         prompt = CC_PROMPT
         if item.get("set") == "theory":     # these items also hold convention claims
             prompt = prompt.replace("the data set or method it names", "the data set, method or convention it names")

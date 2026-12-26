@@ -61,7 +61,7 @@ class TestArms(unittest.TestCase):
         return arms.build_command(arms.ARMS[name], claude_bin="claude", repo=REPO, **kw)
 
     def test_arm_set(self):
-        self.assertEqual(sorted(arms.ARMS), ["D0", "D0F", "D1", "D1A", "D1F"])
+        self.assertEqual(sorted(arms.ARMS), ["D0", "D0F", "D1", "D1A", "D1F", "D1FI"])
         for name in arms.ARMS:
             self.assertEqual(arms.ARMS[name].effort, "high")
 
